@@ -65,6 +65,7 @@ export function WorkspacePanel({
     issues: string[];
   };
   const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [profilesWithoutDepth, setProfilesWithoutDepth] = useState<string[]>([]);
   const [fixtureChecks, setFixtureChecks] = useState<FixtureCheck[] | null>(null);
   const [nc, setNC] = useState<{ job: string; programs: NcProgram[] } | null>(
     null,
@@ -100,13 +101,14 @@ export function WorkspacePanel({
     });
     const details =
       !isLib &&
-      (await json<{ holeCoverage?: Coverage; programCount?: number }>(
+      (await json<{ holeCoverage?: Coverage; programCount?: number; profilesWithoutDepth?: string[] }>(
         artifact(id, "result.json"),
         {
           signal: life.current.signal,
         },
       ));
     setCoverage((details && details.holeCoverage) || null);
+    setProfilesWithoutDepth((details && details.profilesWithoutDepth) || []);
     setFixtureChecks(null);
     setNC(
       details && details.programCount
@@ -157,6 +159,7 @@ export function WorkspacePanel({
     setFixtureChecks(null);
     setDoc(value);
     setCoverage(null);
+    setProfilesWithoutDepth([]);
     setDirty(true);
   }
   function editPost(patch: Partial<Project["job"]["post"]>) {
@@ -335,6 +338,12 @@ export function WorkspacePanel({
                 <p key={i}>{message}</p>
               ))}
             </section>
+          )}
+          {profilesWithoutDepth.length > 0 && visible === "operations" && (
+            <p role="status">
+              以下外轮廓的侧壁沿加工方向没有正深度，已跳过 {profilesWithoutDepth.length} 个候选：
+              {profilesWithoutDepth.join("、")}
+            </p>
           )}
           {doc && (
             <>

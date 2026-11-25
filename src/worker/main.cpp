@@ -169,7 +169,7 @@ oap::JsonObject generate(const RecognizedHoleGeometry& hole, const oap::JsonObje
             {"sweepComplete", batch.productionSafety.complete()}, {"moves", segments.size()}};
 }
 
-void run(const std::string& fileName)
+void run(const std::string& fileName, const std::filesystem::path& executable)
 {
     std::string requestBytes, requestError;
     if (!oap::readFile(fileName, requestBytes, &requestError))
@@ -244,7 +244,7 @@ void run(const std::string& fileName)
         const auto frame = MoldCoordinateFrame::fromBounds(bounds);
         const auto frames = toolpath::MoldSetupWorkFrames::fromMold(bounds, frame);
         context.moldFrame = &frame;
-        auto project = worker::processProject(request, index, model, library, frames, context);
+        auto project = worker::processProject(request, index, model, library, frames, context, executable);
         project.insert("version", 1);
         writeJson("result.json", oap::JsonDocument(project));
         return;
@@ -328,9 +328,9 @@ int main(int argc, char** argv)
         if (argc != 2)
             throw std::runtime_error("Usage: oap-worker request.json");
         #ifdef _WIN32
-        run(oap::pathUtf8(std::filesystem::path(argv[1])));
+        run(oap::pathUtf8(std::filesystem::path(argv[1])), argv[0]);
 #else
-        run(argv[1]);
+        run(argv[1], argv[0]);
 #endif
         return 0;
     } catch (const Standard_Failure& failure) {

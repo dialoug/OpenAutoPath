@@ -23,4 +23,5 @@ oap_module_sources(oap-worker OAP_WORKER_SOURCES
     src/worker/main.cpp src/worker/Progress.h src/worker/Project.cpp src/worker/Project.h
     src/worker/NcReview.cpp src/worker/NcReview.h
     src/worker/Planning.cpp src/worker/Planning.h
+    src/worker/ProfileSimulationCache.cpp src/worker/ProfileSimulationCache.h
     src/worker/Simulation.cpp src/worker/Simulation.h)

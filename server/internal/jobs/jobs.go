@@ -25,6 +25,7 @@ type Request struct {
 	FixtureFiles map[string]string `json:"fixtureFiles,omitempty"`
 
 	CacheFaceBounds bool            `json:"cacheFaceBounds,omitempty"`
+	CacheProfiles   bool            `json:"cacheProfilePaths,omitempty"`
 	Quality         *int            `json:"quality,omitempty"`
 	AutoTool        bool            `json:"autoTool,omitempty"`
 	CompletedMoves  *int            `json:"completedMoves,omitempty"`
@@ -257,6 +258,7 @@ func (m *Manager) Submit(owner, modelID string, req Request, upload io.Reader) (
 	}()
 	req.Model = filepath.Join(m.dir(owner, modelID), "model.step")
 	req.CacheFaceBounds = req.Action != "library"
+	req.CacheProfiles = req.Action == "plan" || req.Action == "simulate" || req.Action == "replay"
 	req.Version = 1
 	var sourceHash string
 	if upload != nil {

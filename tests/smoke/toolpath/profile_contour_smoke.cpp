@@ -30,6 +30,7 @@
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs.hxx>
 #include <XCAFApp_Application.hxx>
@@ -804,7 +805,7 @@ bool validatesFinishedPartAndToolReach()
         "profile service must reject each insufficient layer with a stable region identity");
 }
 
-bool buildsRealOuterWireRegion()
+bool buildsRealOuterWireRegion(bool splineFaces)
 {
     Handle(TDocStd_Document) document;
     Handle(XCAFApp_Application) application =
@@ -812,8 +813,10 @@ bool buildsRealOuterWireRegion()
     application->NewDocument("MDTV-XCAF", document);
     Handle(XCAFDoc_ShapeTool) shapeTool =
         XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    shapeTool->AddShape(
-        BRepPrimAPI_MakeBox(40.0, 30.0, 6.0).Shape(), Standard_False);
+    TopoDS_Shape box = BRepPrimAPI_MakeBox(40.0, 30.0, 6.0).Shape();
+    if (splineFaces)
+        box = BRepBuilderAPI_NurbsConvert(box).Shape();
+    shapeTool->AddShape(box, Standard_False);
 
     oap::Model model;
     oap::StepIndexer indexer;
@@ -828,12 +831,9 @@ bool buildsRealOuterWireRegion()
         if (!geometry)
             continue;
         BRepAdaptor_Surface surface(*geometry);
-        if (surface.GetType() != GeomAbs_Plane)
-            continue;
-        gp_Dir outward = surface.Plane().Axis().Direction();
-        if (geometry->Orientation() == TopAbs_REVERSED)
-            outward.Reverse();
-        if (outward.Dot(gp::DZ()) > 0.999) {
+        if (surface.GetType() == (splineFaces ? GeomAbs_BSplineSurface : GeomAbs_Plane) &&
+            std::abs(face.bbox.zmin - 6.0) < 1.0e-5 &&
+            std::abs(face.bbox.zmax - 6.0) < 1.0e-5) {
             source.rootFaceId = face.face_id;
             source.unitId = face.unit_id;
             break;
@@ -876,7 +876,8 @@ bool buildsRealOuterWireRegion()
     const oap::toolpath::ProfileContourResult result =
         oap::toolpath::ProfileContour().generate(*region, profileParams());
     return expect(
-        std::abs(region->depth - 6.0) < 1.0e-6 &&
+        region->openDir.Dot(gp::DZ()) > 0.999 &&
+            std::abs(region->depth - 6.0) < 1.0e-6 &&
             region->boundary.points.size() >= 4 &&
             region->boundary.signedArea > 0.0 && result.ok,
         "real OCCT outer-wire geometry should reach executable profile moves");
@@ -1551,7 +1552,8 @@ int main(int argc, char** argv)
         !completesSplitClearingBranchBeforeSibling() ||
         !limitsSmallCutterToPreviousToolRestMaterial() ||
         !validatesFinishedPartAndToolReach() ||
-        !buildsRealOuterWireRegion() ||
+        !buildsRealOuterWireRegion(false) ||
+        !buildsRealOuterWireRegion(true) ||
         !separatesOppositeDieProfileStructures() ||
         !buildsSteppedSamplePositiveZProfile() ||
         !validatesExternalProfileSample()) {

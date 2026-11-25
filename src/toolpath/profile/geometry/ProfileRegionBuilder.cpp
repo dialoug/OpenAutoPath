@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_set>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -28,6 +29,7 @@
 #include <gp_Vec.hxx>
 
 #include "analysis/StepIndexer.h"
+#include "analysis/SurfaceClassify.h"
 
 namespace oap::toolpath {
 namespace {
@@ -42,10 +44,8 @@ bool fail(std::string* error, const char* message)
 bool planeAndOutwardNormal(
     const TopoDS_Face& face, gp_Pln& plane, gp_Dir& normal)
 {
-    BRepAdaptor_Surface surface(face);
-    if (surface.GetType() != GeomAbs_Plane)
+    if (!effectivePlane(face, plane))
         return false;
-    plane = surface.Plane();
     normal = plane.Axis().Direction();
     if (face.Orientation() == TopAbs_REVERSED)
         normal.Reverse();
@@ -136,11 +136,15 @@ double projectedDepth(
     const gp_Dir& downDir,
     double deflection)
 {
-    double depth = 0.0;
+    double depth = -std::numeric_limits<double>::infinity();
     const gp_Vec axis(downDir);
     const double defl = std::max(deflection, Precision::Confusion());
     const auto consider = [&](const gp_Pnt& point) {
-        depth = std::max(depth, gp_Vec(origin, point).Dot(axis));
+        const double distance = gp_Vec(origin, point).Dot(axis);
+        if (!std::isfinite(distance))
+            depth = std::numeric_limits<double>::quiet_NaN();
+        else if (distance > depth)
+            depth = distance;
     };
     for (const TopoDS_Face& face : faces) {
         for (TopExp_Explorer explorer(face, TopAbs_EDGE);
@@ -149,7 +153,7 @@ double projectedDepth(
             try {
                 BRepAdaptor_Curve curve(edge);
                 GCPnts_QuasiUniformDeflection discretized(curve, defl);
-                if (discretized.IsDone()) {
+                if (discretized.IsDone() && discretized.NbPoints() > 0) {
                     for (int index = 1; index <= discretized.NbPoints(); ++index)
                         consider(discretized.Value(index));
                     continue;
@@ -246,7 +250,19 @@ std::optional<ProfileRegion> ProfileRegionBuilder::buildOne(
     const ProfileRegionBuildOptions& options,
     std::string* error) const
 {
+    bool noCuttingDepth;
+    return buildOne(source, indexer, options, error, noCuttingDepth);
+}
+
+std::optional<ProfileRegion> ProfileRegionBuilder::buildOne(
+    const RootOuterWireProfileSource& source,
+    const StepIndexer& indexer,
+    const ProfileRegionBuildOptions& options,
+    std::string* error,
+    bool& noCuttingDepth) const
+{
     if (error) error->clear();
+    noCuttingDepth = false;
     if (source.rootFaceId.empty() || source.rootWireId.empty()) {
         fail(error, "profile root face or outer wire id is missing");
         return std::nullopt;
@@ -338,8 +354,12 @@ std::optional<ProfileRegion> ProfileRegionBuilder::buildOne(
     const double depth = projectedDepth(
         machiningFaces, rootPlane.Location(), downDir,
         options.discretizationDeflection);
-    if (!std::isfinite(depth) ||
-        depth <= std::max(options.tolerance, Precision::Confusion())) {
+    if (!std::isfinite(depth)) {
+        fail(error, "profile side-wall depth could not be measured");
+        return std::nullopt;
+    }
+    if (depth <= std::max(options.tolerance, Precision::Confusion())) {
+        noCuttingDepth = true;
         fail(error, "profile side walls have no positive depth");
         return std::nullopt;
     }

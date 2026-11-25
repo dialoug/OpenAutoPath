@@ -7,6 +7,7 @@
 #include <string>
 #include "Project.h"
 #include "Planning.h"
+#include "ProfileSimulationCache.h"
 #include "Progress.h"
 #include "Simulation.h"
 #include "toolpath/pocket/simulation/IpwQuality.h"
@@ -174,7 +175,7 @@ struct RebuiltOperation
 
 RebuiltOperation rebuildFamily(MachiningJob &job, JobOperationKind kind, const StepIndexer &index,
                                const toolpath::HoleRapidPlanningContext &context,
-                               const std::string &stockPath)
+                               const std::string &stockPath, ProfileSimulationCache* cache = nullptr)
 {
     reportStage("rebuilding");
     toolpath::ToolpathProgram program;
@@ -199,9 +200,13 @@ RebuiltOperation rebuildFamily(MachiningJob &job, JobOperationKind kind, const S
         break;
     }
     case JobOperationKind::Profile: {
-        const auto batch = ProfileMachiningJobService().regenerate(job, index);
-        if (batch.cancelled || !job.hasProfileResult() || !batch.safetyValidation.ok())
+        ProfileMachiningJobService::SimulationPathLookup lookup;
+        if (cache && cache->enabled())
+            lookup = [&](const auto& op) { return cache->load(job, op); };
+        const auto batch = ProfileMachiningJobService().regenerate(job, index, nullptr, lookup);
+        if (batch.cancelled || !batch.failures.empty() || !job.hasProfileResult() || !batch.safetyValidation.ok())
             throw std::runtime_error("外轮廓工序重建或验证失败");
+        if (cache) cache->store(job);
         report = batch.safetyValidation;
         program = batch.toProgram();
         params = batch.effectiveParams;
@@ -405,7 +410,7 @@ ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &ind
                                        std::map<JobOperationKind, toolpath::ToolpathParams> &parameters,
                                        const std::string &stockPath, const ipw::IpwExecutionOptions &options,
                                        const oap::JsonObject &request, const toolpath::MoldSetupWorkFrames &frames,
-                                       bool checkFixtures)
+                                       bool checkFixtures, ProfileSimulationCache* cache)
 {
     std::set<JobOperationKind> kinds;
     for (const auto &operation : MachiningOperationService::operations(job.definition()))
@@ -417,7 +422,7 @@ ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &ind
     std::vector<RebuiltOperation> rebuiltForAudit;
     for (auto kind : kinds)
     {
-        auto rebuilt = rebuildFamily(job, kind, index, context, stockPath);
+        auto rebuilt = rebuildFamily(job, kind, index, context, stockPath, cache);
         parameters.emplace(kind, rebuilt.params);
         if (auditedFamilies.contains(kind))
             rebuiltForAudit.push_back(std::move(rebuilt));
@@ -638,10 +643,17 @@ void captureProject(const oap::JsonObject &request, const tooling::HoleAutomatic
 oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer &index, const Model &model,
                            const tooling::ToolLibrary &library,
                            const toolpath::MoldSetupWorkFrames &modelFrames,
-                           const toolpath::HoleRapidPlanningContext &context)
+                           const toolpath::HoleRapidPlanningContext &context,
+                           const std::filesystem::path &executable)
 {
     auto frames = modelFrames;
     manufacturing::MachiningJob job;
+    const auto action = request["action"].toString();
+    // Older servers authorize model-local cache files with cacheFaceBounds.
+    const bool cacheProfiles = (action == "plan" || action == "simulate" || action == "replay") &&
+        request["cacheProfilePaths"].toBool(request["cacheFaceBounds"].toBool());
+    ProfileSimulationCache profileCache(oap::utf8Path(request["model"].toString()).parent_path(),
+                                        cacheProfiles ? executable : std::filesystem::path{});
     auto &def = job.definition();
     std::string error;
     if (!request.contains("document") &&
@@ -668,7 +680,6 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     def.collisionScene = collisionScene;
     for (const auto &setup : def.setups)
         frames.setConfirmed(setup.face, setup.confirmation.confirmed);
-    const auto action = request["action"].toString();
     const auto stockPath = request["stockFile"].toString();
     if (action == "stock")
     {
@@ -720,7 +731,11 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         result.insert("holeCoverage", planHoles(job, model, index, library, frames, context));
     if (action == "plan")
     {
-        planFeature(job, request, model, index, library, frames, context.obstacleShape);
+        oap::JsonArray profilesWithoutDepth;
+        planFeature(job, request, model, index, library, frames, context.obstacleShape, profilesWithoutDepth);
+        profileCache.store(job);
+        if (!profilesWithoutDepth.empty())
+            result.insert("profilesWithoutDepth", profilesWithoutDepth);
     }
     if (action == "rebuild" && !request["tool"].toString().empty())
         changePocketTool(job, request, library);
@@ -765,16 +780,20 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         }
         std::map<JobOperationKind, toolpath::ToolpathParams> parameters;
         const auto simulation = executeProject(job, index, context, parameters, stockPath, options,
-                                               request, frames, action == "export" && hasFixtures);
+                                               request, frames, action == "export" && hasFixtures,
+                                               action == "export" ? nullptr : &profileCache);
         if (action == "replay") {
             reportStage("building_replay");
-            return replayResult(job, !through.empty(), quality);
+            auto replay = replayResult(job, !through.empty(), quality);
+            replay.insert("profilePathsReused", profileCache.reused());
+            return replay;
         }
         if (action == "export") {
             reportStage("exporting_nc");
             return exportPrograms(job, frames, parameters);
         }
         result = stockResult(job, simulation, request, context.obstacleShape);
+        result.insert("profilePathsReused", profileCache.reused());
         result.insert("throughOperation", through);
         return result;
     }

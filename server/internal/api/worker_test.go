@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -424,8 +425,9 @@ func TestNativeCAMWorkflow(t *testing.T) {
 	}
 	simulated := wait(call("POST", projectURL+"/simulate", docRequest(project, nil), 202), "done")
 	var stock struct {
-		Volume     float64
-		Operations int
+		Volume             float64
+		Operations         int
+		ProfilePathsReused int
 	}
 	if json.Unmarshal(call("GET", "/api/jobs/"+simulated.ID+"/files/result.json", nil, 200), &stock) != nil || stock.Volume <= 0 || stock.Operations != 1 {
 		t.Fatalf("incorrect IPW result: %+v", stock)
@@ -571,6 +573,41 @@ func TestNativeCAMWorkflow(t *testing.T) {
 				}
 			}
 			profileOp := profileJob["profile_operations"].([]any)[0].(map[string]any)
+			// Planning, replay and simulation run in separate worker processes.
+			type replayDigest struct{ path, mesh [sha256.Size]byte }
+			replayProfile := func(wantHits int) replayDigest {
+				t.Helper()
+				document, err := json.Marshal(profileDoc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				j := wait(call("POST", projectURL+"/replay", docRequest(document, map[string]any{"quality": 1}), 202), "done")
+				files := "/api/jobs/" + j.ID + "/files/"
+				var manifest struct{ ProfilePathsReused, Moves int }
+				if err := json.Unmarshal(call("GET", files+"result.json", nil, 200), &manifest); err != nil || manifest.ProfilePathsReused != wantHits || manifest.Moves == 0 {
+					t.Fatalf("profile replay wanted %d reused paths, got %+v (%v)", wantHits, manifest, err)
+				}
+				return replayDigest{
+					path: sha256.Sum256(call("GET", files+"path.json", nil, 200)),
+					mesh: sha256.Sum256(call("GET", files+"replay.bin", nil, 200)),
+				}
+			}
+			entries, err := filepath.Glob(filepath.Join(root, "*", model.ID, "profile-paths", "*"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("expected one planned profile cache entry, got %v (%v)", entries, err)
+			}
+			plannedReplay := replayProfile(1)
+			if err := os.WriteFile(entries[0], []byte("truncated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if plannedReplay != replayProfile(0) || plannedReplay != replayProfile(1) {
+				t.Fatal("rebuilding or recovering the cached profile changed playback geometry")
+			}
+			finishPass := profileOp["finish_pass"].(bool)
+			profileOp["finish_pass"] = !finishPass
+			replayProfile(0)
+			replayProfile(1)
+			profileOp["finish_pass"] = finishPass
 			profileSetupID := profileOp["setup_id"].(string)
 			var profileSetup map[string]any
 			for _, entry := range profileJob["setups"].([]any) {
@@ -647,7 +684,7 @@ func TestNativeCAMWorkflow(t *testing.T) {
 		t.Fatalf("missing milling families: %v", plannedKinds)
 	}
 	mixed := wait(call("POST", projectURL+"/simulate", docRequest(project, nil), 202), "done")
-	if json.Unmarshal(call("GET", "/api/jobs/"+mixed.ID+"/files/result.json", nil, 200), &stock) != nil || stock.Operations < 4 {
+	if json.Unmarshal(call("GET", "/api/jobs/"+mixed.ID+"/files/result.json", nil, 200), &stock) != nil || stock.Operations < 4 || stock.ProfilePathsReused != 1 {
 		t.Fatalf("missing mixed IPW operations: %+v", stock)
 	}
 
@@ -847,6 +884,25 @@ func TestNativeCAMWorkflow(t *testing.T) {
 		}
 		if len(roots) < group.min {
 			t.Fatalf("missing %s references: %v", group.kind, roots)
+		}
+		if group.kind == "profile-all" {
+			var document map[string]any
+			if err := json.Unmarshal(readProject(all), &document); err != nil {
+				t.Fatal(err)
+			}
+			ops := document["job"].(map[string]any)["profile_operations"].([]any)
+			first := ops[0].(map[string]any)
+			first["finish_pass"] = !first["finish_pass"].(bool)
+			edited, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			throughSecond := map[string]any{"quality": 1, "operation": ops[1].(map[string]any)["id"]}
+			j := wait(call("POST", projectURL+"/replay", docRequest(edited, throughSecond), 202), "done")
+			var manifest struct{ ProfilePathsReused int }
+			if err := json.Unmarshal(call("GET", "/api/jobs/"+j.ID+"/files/result.json", nil, 200), &manifest); err != nil || manifest.ProfilePathsReused != 1 {
+				t.Fatalf("editing the first of two profiles should reuse the second: %+v (%v)", manifest, err)
+			}
 		}
 	}
 	six := wait(call("POST", projectURL+"/plan", docRequest(project, map[string]any{"feature": "engrave-all", "strategy": "finish", "step": 2, "tool": millingTool}), 202), "done")

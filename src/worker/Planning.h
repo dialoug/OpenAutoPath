@@ -14,5 +14,6 @@ ThreeAxisWireTraceUseCaseResult traceRegions(const Model &model, const StepIndex
 oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace);
 void planFeature(manufacturing::MachiningJob &job, const oap::JsonObject &request, const Model &model,
                  const StepIndexer &index, const tooling::ToolLibrary &library,
-                 const toolpath::MoldSetupWorkFrames &frames, const TopoDS_Shape &part);
+                 const toolpath::MoldSetupWorkFrames &frames, const TopoDS_Shape &part,
+                 oap::JsonArray &profilesWithoutDepth);
 } // namespace oap::worker

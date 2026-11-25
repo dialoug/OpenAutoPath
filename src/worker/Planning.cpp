@@ -68,7 +68,7 @@ oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace)
 
 void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model &model, const StepIndexer &index,
                  const tooling::ToolLibrary &library, const toolpath::MoldSetupWorkFrames &frames,
-                 const TopoDS_Shape &part)
+                 const TopoDS_Shape &part, oap::JsonArray &profilesWithoutDepth)
 {
     const auto feature = request["feature"].toString();
     const auto toolId = request["tool"].toString();
@@ -256,7 +256,8 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     std::vector<ProfileTargetReference> sources;
     for (const auto &s : trace.profileSources)
     {
-        if (feature != "profile-all" && feature != featureId("profile", s.rootFaceId, s.rootWireId))
+        const auto id = featureId("profile", s.rootFaceId, s.rootWireId);
+        if (feature != "profile-all" && feature != id)
             continue;
         toolpath::RootOuterWireProfileSource source{
             s.unitId,        s.axisLabel,        s.normalDirection, s.rootFaceId,      s.rootWireId,
@@ -266,9 +267,18 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         opts.stockMarginX = stock.marginX;
         opts.stockMarginY = stock.marginY;
         opts.stockMarginZ = stock.marginZ;
-        const auto regions = toolpath::ProfileRegionBuilder().build({source}, index, opts);
-        if (regions.empty())
-            throw std::runtime_error("无法建立外轮廓区域");
+        bool noCuttingDepth = false;
+        auto region = toolpath::ProfileRegionBuilder().buildOne(source, index, opts, &error, noCuttingDepth);
+        if (!region)
+        {
+            if (noCuttingDepth && feature == "profile-all")
+            {
+                profilesWithoutDepth.append(id);
+                continue;
+            }
+            throw std::runtime_error(id + " 无法建立外轮廓区域：" +
+                                     (noCuttingDepth ? "侧壁沿加工方向没有正深度" : error));
+        }
         ProfileTargetReference target;
         target.axisLabel = s.axisLabel;
         target.normalDirection = s.normalDirection;
@@ -278,7 +288,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         target.mainOuterFaceIds = s.mainOuterFaceIds;
         target.rootFaceId = s.rootFaceId;
         target.rootWireId = s.rootWireId;
-        profiles.push_back(regions.front());
+        profiles.push_back(std::move(*region));
         sources.push_back(std::move(target));
     }
     if (!profiles.empty())
@@ -323,6 +333,9 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
             throw std::runtime_error(error);
         return;
     }
+    if (!profilesWithoutDepth.empty())
+        throw std::runtime_error("全部外轮廓候选的侧壁沿加工方向均没有正深度，首个候选为 " +
+                                 profilesWithoutDepth.at(0).toString());
     throw std::runtime_error("在此模型中找不到所选加工区域");
 }
 } // namespace oap::worker

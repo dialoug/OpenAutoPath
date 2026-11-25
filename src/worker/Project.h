@@ -1,6 +1,7 @@
 #pragma once
 #include "support/Json.h"
 #include <vector>
+#include <filesystem>
 #include "analysis/StepIndexer.h"
 #include "manufacturing/job/MachiningJob.h"
 #include "tooling/adapter/hole/HoleAutomaticToolpath.h"
@@ -13,5 +14,6 @@ void captureProject(const oap::JsonObject &request, const tooling::HoleAutomatic
                     const toolpath::MoldSetupWorkFrames &frames, const tooling::ToolLibrary &library);
 oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer &index, const Model &model,
                            const tooling::ToolLibrary &library, const toolpath::MoldSetupWorkFrames &frames,
-                           const toolpath::HoleRapidPlanningContext &context);
+                           const toolpath::HoleRapidPlanningContext &context,
+                           const std::filesystem::path &executable);
 } // namespace oap::worker

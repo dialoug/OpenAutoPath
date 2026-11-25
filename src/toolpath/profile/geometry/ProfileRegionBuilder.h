@@ -42,6 +42,14 @@ public:
         const StepIndexer& indexer,
         const ProfileRegionBuildOptions& options = {},
         std::string* error = nullptr) const;
+
+    // Bulk planning may skip a measured zero cutting depth. Invalid geometry
+    // still fails the plan, including when the depth cannot be measured.
+    std::optional<ProfileRegion> buildOne(
+        const RootOuterWireProfileSource& source,
+        const StepIndexer& indexer,
+        const ProfileRegionBuildOptions& options,
+        std::string* error, bool& noCuttingDepth) const;
 };
 
 } // namespace oap::toolpath

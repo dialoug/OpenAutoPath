@@ -3,6 +3,7 @@
 // 移动本身不进入 JSON。
 #pragma once
 
+#include <functional>
 #include <string>
 #include <optional>
 #include <vector>
@@ -36,6 +37,12 @@ public:
         MachiningJob& job,
         const StepIndexer& indexer,
         const toolpath::ToolpathGenerationControl* control = nullptr) const;
+
+    using SimulationPathLookup = std::function<std::optional<toolpath::ProfileToolpathOperation>(
+        const ProfileOperationDefinition&)>;
+    toolpath::ProfileToolpathBatch regenerate(
+        MachiningJob& job, const StepIndexer& indexer,
+        const toolpath::ToolpathGenerationControl* control, const SimulationPathLookup& lookup) const;
 };
 
 } // namespace oap::manufacturing

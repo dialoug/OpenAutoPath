@@ -219,6 +219,41 @@ void discardUnreferencedResources(MachiningJobDefinition& definition)
         });
 }
 
+toolpath::ProfileToolpathBatch generateProfileOperation(
+    const ProfileOperationDefinition& definition, const StockDefinition& stock,
+    const StepIndexer& indexer, const toolpath::ToolpathParams& operationParams,
+    const toolpath::ToolpathGenerationControl* control)
+{
+    toolpath::RootOuterWireProfileSource source;
+    source.axisLabel = definition.target.axisLabel;
+    source.normalDirection = definition.target.normalDirection;
+    source.sourceFaceIds = definition.target.sourceFaceIds;
+    source.machiningFaceIds = definition.target.machiningFaceIds;
+    source.terminalFaceIds = definition.target.terminalFaceIds;
+    source.mainOuterFaceIds = definition.target.mainOuterFaceIds;
+    source.rootFaceId = definition.target.rootFaceId;
+    source.rootWireId = definition.target.rootWireId;
+    toolpath::ProfileRegionBuildOptions buildOptions;
+    buildOptions.stockMarginX = stock.marginX;
+    buildOptions.stockMarginY = stock.marginY;
+    buildOptions.stockMarginZ = stock.marginZ;
+    std::string buildError;
+    const std::optional<toolpath::ProfileRegion> region =
+        toolpath::ProfileRegionBuilder().buildOne(
+            source, indexer, buildOptions, &buildError);
+    if (!region) {
+        toolpath::ProfileToolpathBatch batch;
+        toolpath::ProfileGenerationFailure failure;
+        failure.contour.failureCode = toolpath::ProfileContourFailureCode::InvalidRegion;
+        failure.contour.error = std::move(buildError);
+        batch.failures.push_back(std::move(failure));
+        return batch;
+    }
+    return toolpath::ProfileToolpathService(
+        toolpath::defaultToolpathAlgorithmRegistry(), definition.algorithmId)
+        .generate({*region}, operationParams, definition.id, control);
+}
+
 } // namespace
 
 bool ProfileMachiningJobService::capture(
@@ -367,6 +402,14 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
     const StepIndexer& indexer,
     const toolpath::ToolpathGenerationControl* control) const
 {
+    return regenerate(job, indexer, control, {});
+}
+
+toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
+    MachiningJob& job, const StepIndexer& indexer,
+    const toolpath::ToolpathGenerationControl* control,
+    const SimulationPathLookup& lookup) const
+{
     toolpath::ProfileToolpathBatch result;
     result.effectiveParams = job.definition().profileParameters;
     job.clearProfileResult();
@@ -403,44 +446,20 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
             continue;
         }
 
-        toolpath::RootOuterWireProfileSource source;
-        source.axisLabel = definition.target.axisLabel;
-        source.normalDirection = definition.target.normalDirection;
-        source.sourceFaceIds = definition.target.sourceFaceIds;
-        source.machiningFaceIds = definition.target.machiningFaceIds;
-        source.terminalFaceIds = definition.target.terminalFaceIds;
-        source.mainOuterFaceIds = definition.target.mainOuterFaceIds;
-        source.rootFaceId = definition.target.rootFaceId;
-        source.rootWireId = definition.target.rootWireId;
-        toolpath::ProfileRegionBuildOptions buildOptions;
-        buildOptions.stockMarginX = job.definition().stock.marginX;
-        buildOptions.stockMarginY = job.definition().stock.marginY;
-        buildOptions.stockMarginZ = job.definition().stock.marginZ;
-        std::string buildError;
-        const std::optional<toolpath::ProfileRegion> region =
-            toolpath::ProfileRegionBuilder().buildOne(
-                source, indexer, buildOptions, &buildError);
-        if (!region) {
-            definition.state = JobOperationState::Error;
-            toolpath::ProfileGenerationFailure failure;
-            failure.regionIndex = static_cast<int>(index);
-            failure.contour.failureCode =
-                toolpath::ProfileContourFailureCode::InvalidRegion;
-            failure.contour.error = std::move(buildError);
-            result.failures.push_back(std::move(failure));
-            continue;
-        }
         toolpath::ToolpathParams operationParams = paramsForTool(
             job.definition().profileParameters, controller->tool);
         operationParams.clearing.restMachiningPreviousToolDiameter =
             definition.restMachiningPreviousToolDiameter;
         operationParams.profile.finishPass = definition.finishPass;
-        toolpath::ProfileToolpathBatch generated =
-            toolpath::ProfileToolpathService(
-                toolpath::defaultToolpathAlgorithmRegistry(),
-                definition.algorithmId)
-                .generate({*region}, operationParams,
-                          definition.id, control);
+        toolpath::ProfileToolpathBatch generated;
+        auto cached = lookup ? lookup(definition) : std::nullopt;
+        if (cached) {
+            generated.effectiveParams = operationParams;
+            generated.operations.push_back(std::move(*cached));
+        } else {
+            generated = generateProfileOperation(
+                definition, job.definition().stock, indexer, operationParams, control);
+        }
         if (generated.cancelled) {
             result.cancelled = true;
             definition.state = JobOperationState::Dirty;
