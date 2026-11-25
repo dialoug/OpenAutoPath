@@ -176,7 +176,9 @@ oap::JsonObject compareStock(const MachiningJob &job, Stock stock, const TopoDS_
         before = std::move(after);
     }
     toolpath::MultiDexelComparison comparison;
-    const auto audit = comparison.compare(data, root->stock, target);
+    toolpath::StockComparisonOptions options;
+    options.targetCache = job.runtime().stockTargetCache;
+    const auto audit = comparison.compare(data, root->stock, target, options);
     if (!audit.complete)
         throw std::runtime_error(audit.diagnostics.empty() ? "余料与成品比较失败"
                                                            : audit.diagnostics.front().message);
@@ -198,7 +200,7 @@ oap::JsonObject compareStock(const MachiningJob &job, Stock stock, const TopoDS_
     oap::JsonArray attribution;
     if (audit.overcutVolume > std::max(1e-8, 1e-9 * audit.targetVolume))
     {
-        const auto attributed = comparison.attributeOvercut(data, target, {}, nullptr, display);
+        const auto attributed = comparison.attributeOvercut(data, target, options, nullptr, display);
         if (!attributed.complete)
             throw std::runtime_error("工序过切归因失败");
         for (const auto &op : attributed.operations)

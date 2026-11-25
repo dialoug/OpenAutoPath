@@ -11,6 +11,7 @@
 #include "Progress.h"
 #include "Simulation.h"
 #include "toolpath/pocket/simulation/IpwQuality.h"
+#include "toolpath/pocket/simulation/StockTargetCache.h"
 #include "recognition/FeatureRecognizer.h"
 #include "tooling/adapter/hole/HoleMachiningInputMapper.h"
 #include "manufacturing/program/MachiningProgramPartitioner.h"
@@ -21,6 +22,7 @@
 #include "toolpath/hole/HoleMachining.h"
 #include "toolpath/pocket/program/PocketToolpathExport.h"
 #include <map>
+#include <memory>
 #include <sstream>
 #include "manufacturing/finishing/SurfaceFinishingMachiningJobService.h"
 #include "manufacturing/hole/HoleMachiningJobService.h"
@@ -792,7 +794,12 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
             reportStage("exporting_nc");
             return exportPrograms(job, frames, parameters);
         }
-        result = stockResult(job, simulation, request, context.obstacleShape);
+        const auto &target = context.obstacleShape;
+        // Each simulation request audits one stock grid. Share exact target bounds
+        // with its rasterizer without retaining a second copy of the raster.
+        job.runtime().stockTargetCache = std::make_shared<toolpath::StockTargetCache>(
+            target, def.part.sourceFingerprint, index.exactBoundsForShape(target, model), 0);
+        result = stockResult(job, simulation, request, target);
         result.insert("profilePathsReused", profileCache.reused());
         result.insert("throughOperation", through);
         return result;
