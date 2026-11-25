@@ -46,7 +46,7 @@ MachiningJob HoleMachiningJobService::capture(
         definition.createdAt = now;
     definition.modifiedAt = now;
     const JobOperationState state = generatedState(*request.generated);
-    addAutomaticDefinitions(definition, request, state);
+    const auto setupBindings = addAutomaticDefinitions(definition, request, state);
     // 恢复跨捕获稳定的工序身份与全局顺序，避免每次识别导致 ID/排序漂移。
     restoreStableHoleIdentityAndGlobalOrder(
         definition, previousHoleIdentities);
@@ -60,7 +60,7 @@ MachiningJob HoleMachiningJobService::capture(
     }
 
     job.setHoleResult(
-        bindCapturedRuntimeIdentities(definition, *request.generated),
+        bindCapturedRuntimeIdentities(definition, *request.generated, setupBindings),
         MachiningJobStorage::holeExecutionFingerprint(
             definition));
     return job;

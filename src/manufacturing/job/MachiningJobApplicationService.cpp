@@ -135,8 +135,7 @@ SetupSynchronizationReport MachiningJobApplicationService::captureSetups(
         }
 
         const std::string inputFingerprint =
-            MachiningJobStorage::setupInputFingerprint(
-                definition.part, setup);
+            MachiningJobStorage::setupConfirmationFingerprint(definition, setup);
         if (setup.confirmation.confirmed &&
             setup.confirmation.confirmedInputFingerprint ==
                 inputFingerprint) {
@@ -174,8 +173,7 @@ MachiningJobApplicationService::rebindLoadedSetups(
         SetupDefinition rebound = setup;
         applyFrame(rebound, *frame);
         const std::string expected =
-            MachiningJobStorage::setupInputFingerprint(
-                definition.part, rebound);
+            MachiningJobStorage::setupConfirmationFingerprint(definition, rebound);
         if (setup.confirmation.confirmed &&
             setup.confirmation.confirmedInputFingerprint == expected) {
             ++report.retainedConfirmationCount;

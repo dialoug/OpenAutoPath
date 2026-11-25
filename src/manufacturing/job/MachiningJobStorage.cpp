@@ -542,7 +542,7 @@ oap::JsonObject definitionToJson(const MachiningJobDefinition& value)
         recognizedHoles.append(holeToJson(hole));
     oap::JsonArray collisionModels;
     for (const CollisionModelReference& model : value.collisionScene.models) {
-        collisionModels.append(oap::JsonObject{
+        oap::JsonObject reference{
             {std::string("source_path"), fromUtf8(model.sourcePath)},
             {std::string("source_fingerprint"),
              fromUtf8(model.sourceFingerprint)},
@@ -551,7 +551,12 @@ oap::JsonObject definitionToJson(const MachiningJobDefinition& value)
              vectorToJson(model.translation)},
             {std::string("rotation_deg"),
              vectorToJson(model.rotationDeg)},
-        });
+        };
+        if (!model.setupId.empty()) {
+            reference.insert("setup_id", model.setupId);
+            reference.insert("instance_id", model.instanceId);
+        }
+        collisionModels.append(reference);
     }
 
     oap::JsonArray setups;
@@ -807,6 +812,8 @@ MachiningJobDefinition definitionFromJson(const oap::JsonObject& object)
             modelObject.value(std::string("translation")));
         model.rotationDeg = vectorFromJson(
             modelObject.value(std::string("rotation_deg")));
+        model.setupId = toUtf8(modelObject.value("setup_id"));
+        model.instanceId = toUtf8(modelObject.value("instance_id"));
         result.collisionScene.models.push_back(std::move(model));
     }
 
@@ -1409,8 +1416,7 @@ bool MachiningJobStorage::deserializeDefinition(
         if (!setup.confirmation.confirmed)
 
             continue;
-        const std::string expected = setupInputFingerprint(
-            parsed.part, setup);
+        const std::string expected = setupConfirmationFingerprint(parsed, setup);
         if (setup.confirmation.confirmedInputFingerprint == expected)
             continue;
         setup.confirmation = {};
@@ -1525,6 +1531,27 @@ std::string MachiningJobStorage::setupInputFingerprint(
         {std::string("axis_mapping"), fromUtf8(setup.axisMapping)},
     };
     return oap::sha256Hex(oap::JsonDocument(input).toFingerprintJson());
+}
+
+std::string MachiningJobStorage::setupConfirmationFingerprint(
+    const MachiningJobDefinition& definition,
+    const SetupDefinition& setup)
+{
+    const auto frame = setupInputFingerprint(definition.part, setup);
+    oap::JsonArray fixtures;
+    for (const auto& model : definition.collisionScene.models) {
+        if (model.setupId == setup.id) {
+            fixtures.append(oap::JsonObject{
+                {"id", model.instanceId},
+                {"hash", model.sourceFingerprint},
+                {"translation", vectorToJson(model.translation)},
+                {"rotation", vectorToJson(model.rotationDeg)},
+            });
+        }
+    }
+    if (fixtures.empty())
+        return frame;
+    return jsonFingerprint({{"frame", frame}, {"fixtures", fixtures}});
 }
 
 std::string MachiningJobStorage::sourceFileFingerprint(

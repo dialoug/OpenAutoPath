@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { families, type Family, type Project, type Job } from "./workspace";
+import { families, type Family, type Fixture, type Project, type Job, type Vector } from "./workspace";
+import type { Face } from "./Viewport";
+import { FixturePreview } from "./FixturePreview";
 import type { Cutter } from "./PlanningForm";
 import { MachiningParameters } from "./MachiningParameters";
 import { MillingToolPicker } from "./MillingToolPicker";
@@ -11,7 +13,9 @@ type Props = {
   generated: Job[];
   append: (id: string) => void;
   assets: Job[];
+  faces: Face[];
   bindStock: (id: string | File) => void;
+  loadFixture: (asset: string | File) => Promise<Job | undefined>;
   simulate: (id: string, replay?: boolean) => void;
   confirmSetups: (ids: string[]) => void;
   rebuild: (id: string, tool?: string) => void;
@@ -26,18 +30,73 @@ export function ProjectEditor({
   rebuild,
   simulate,
   assets,
+  faces,
   bindStock,
+  loadFixture,
   confirmSetups,
 }: Props) {
   const [appendID, setAppendID] = useState("");
   const [changing, setChanging] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [previewSetup, setPreviewSetup] = useState("");
+  const [fixtureDraft, setFixtureDraft] = useState<Fixture | null>(null);
   const def = value.job;
   function edit(fn: (d: Project["job"]) => void) {
     const next = structuredClone(value);
     fn(next.job);
     change(next);
   }
+  function changeFixture(index: number, change: (model: Fixture) => void) {
+    edit((d) => {
+      const fixture = d.collision_scene!.models[index];
+      change(fixture);
+      const setup = d.setups.find((item) => item.id === fixture.setup_id);
+      if (setup) setup.confirmation.confirmed = false;
+    });
+  }
+  function removeFixture(index: number) {
+    edit((d) => {
+      const [fixture] = d.collision_scene!.models.splice(index, 1);
+      const setup = d.setups.find((item) => item.id === fixture.setup_id);
+      if (setup) setup.confirmation.confirmed = false;
+    });
+  }
+  async function prepareFixture(setupId: string, asset: string | File) {
+    const file = await loadFixture(asset);
+    if (!file?.sourceHash) return;
+    const instanceId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    setFixtureDraft({
+      instance_id: instanceId,
+      setup_id: setupId,
+      source_path: file.name || "fixture.step",
+      source_fingerprint: file.sourceHash,
+      role: 1,
+      translation: { x: 0, y: 0, z: 0 },
+      rotation_deg: { x: 0, y: 0, z: 0 },
+    });
+    setPreviewSetup(setupId);
+  }
+  function addFixture() {
+    if (!fixtureDraft) return;
+    edit((d) => {
+      const setup = d.setups.find((item) => item.id === fixtureDraft.setup_id);
+      if (!setup) return;
+      const scene = d.collision_scene ??= { confirmed: false, models: [] };
+      scene.models.push(fixtureDraft);
+      setup.confirmation.confirmed = false;
+    });
+    setFixtureDraft(null);
+  }
+  function translateFixture(id: string, translation: Vector) {
+    if (fixtureDraft?.instance_id === id) {
+      setFixtureDraft({ ...fixtureDraft, translation });
+      return;
+    }
+    const index = def.collision_scene?.models.findIndex((fixture) => fixture.instance_id === id) ?? -1;
+    if (index >= 0) changeFixture(index, (fixture) => { fixture.translation = translation; });
+  }
+  const fixtureRows = (def.collision_scene?.models ?? []).map((fixture, index) => ({ fixture, index }));
   const ordered = (Object.keys(families) as Family[])
     .flatMap((family) => def[family].map((op) => ({ family, op })))
     .sort((a, b) => a.op.sequence - b.op.sequence);
@@ -140,10 +199,22 @@ export function ProjectEditor({
             </label>
           ))}
         </div>
-        {def.setups.length > 0 && (
+        {def.setups.length === 0 && <p>添加加工工序后，可在对应装夹下绑定夹具。</p>}
+        {(def.setups.length > 0 || fixtureRows.length > 0) && (
           <section>
             <h3>装夹与工件坐标</h3>
-            {def.setups.map((s) => (
+            {fixtureRows.filter(({ fixture }) => !fixture.setup_id).map(({ fixture, index }) => (
+              <div className="setupRow" key={index}>
+                <p>历史碰撞模型 {fixture.source_path} 尚未绑定装夹。移除后可以在对应装夹中重新选择 STEP。</p>
+                <button type="button" onClick={() => removeFixture(index)}>移除历史引用</button>
+              </div>
+            ))}
+            {def.setups.map((s) => {
+              const fixtures = fixtureRows.filter(({ fixture }) => fixture.setup_id === s.id);
+              const draft = fixtureDraft?.setup_id === s.id ? fixtureDraft : null;
+              const previewFixtures = fixtures.map(({ fixture }) => fixture);
+              if (draft) previewFixtures.push(draft);
+              return (
               <details key={s.id} className="setupRow">
                 <summary>
                   {s.work_offset ? "G" + (53 + s.work_offset) : "未分配坐标"} ·{" "}
@@ -175,8 +246,71 @@ export function ProjectEditor({
                     ? "撤销装夹确认"
                     : "确认此装夹与坐标"}
                 </button>
+                <section className="fixtureEditor">
+                  <h4>夹具</h4>
+                  {fixtures.map(({ fixture, index }) => (
+                    <div className="fixtureEntry" key={fixture.instance_id}>
+                      <div className="fixtureTitle">
+                        <strong>{fixture.source_path}</strong>
+                        <button type="button" onClick={() => removeFixture(index)}>移除夹具</button>
+                      </div>
+                      <FixturePoseFields fixture={fixture} onChange={(kind, axis, value) =>
+                        changeFixture(index, (item) => { item[kind][axis] = value; })} />
+                    </div>
+                  ))}
+                  <label>
+                    选用已上传的 STEP
+                    <select value="" disabled={!s.valid || !!fixtureDraft} onChange={(e) => {
+                      if (e.target.value) void prepareFixture(s.id, e.target.value);
+                    }}>
+                      <option value="">选择夹具 STEP</option>
+                      {assets.filter((asset) => asset.sourceHash).map((asset) => (
+                        <option key={asset.id} value={asset.id}>{asset.name} · {asset.id.slice(0, 6)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="upload">
+                    上传夹具 STEP
+                    <input type="file" accept=".stp,.step" disabled={!s.valid || !!fixtureDraft} onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void prepareFixture(s.id, file);
+                    }} />
+                  </label>
+                  {!!previewFixtures.length && (
+                    <>
+                      <p>位姿相对当前装夹坐标系，旋转绕固定 X、Y、Z 轴依次应用。</p>
+                      {draft ? <strong>摆放夹具 · {draft.source_path}</strong> : (
+                        <button type="button" disabled={!!fixtureDraft}
+                          onClick={() => setPreviewSetup(previewSetup === s.id ? "" : s.id)}>
+                          {previewSetup === s.id ? "关闭夹具预览" : "预览夹具位置"}
+                        </button>
+                      )}
+                      {(draft || previewSetup === s.id) && <FixturePreview
+                        key={s.id}
+                        faces={faces}
+                        setup={s}
+                        fixtures={previewFixtures}
+                        assets={assets}
+                        draftId={draft?.instance_id}
+                        onTranslate={translateFixture}
+                      />}
+                      {draft && (
+                        <>
+                          <FixturePoseFields fixture={draft} onChange={(kind, axis, value) =>
+                            setFixtureDraft({ ...draft, [kind]: { ...draft[kind], [axis]: value } })} />
+                          <div className="fixturePlacementTools">
+                            <button type="button" onClick={addFixture}>按此位置添加夹具</button>
+                            <button type="button" className="secondary" onClick={() => setFixtureDraft(null)}>取消摆放</button>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
               </details>
-            ))}
+              );
+            })}
           </section>
         )}
         <details className="setupRow">
@@ -420,5 +554,26 @@ export function ProjectEditor({
         )}
       </section>
     </>
+  );
+}
+
+function FixturePoseFields({ fixture, onChange }: {
+  fixture: Fixture;
+  onChange: (kind: "translation" | "rotation_deg", axis: keyof Vector, value: number) => void;
+}) {
+  return (
+    <div className="docGrid">
+      {(["translation", "rotation_deg"] as const).map((kind) =>
+        (["x", "y", "z"] as const).map((axis) => (
+          <label key={kind + axis}>
+            {kind === "translation" ? "位移" : "旋转"} {axis.toUpperCase()} {kind === "translation" ? "(mm)" : "(°)"}
+            <input type="number" step="any" value={fixture[kind][axis]} onChange={(event) => {
+              const value = event.currentTarget.valueAsNumber;
+              onChange(kind, axis, Number.isFinite(value) ? value : 0);
+            }} />
+          </label>
+        )),
+      )}
+    </div>
   );
 }

@@ -219,8 +219,7 @@ MachiningProgramAssemblyResult MachiningProgramAssembler::assemble(
                 "formal operation references a missing setup");
         } else {
             const std::string expectedConfirmation =
-                MachiningJobStorage::setupInputFingerprint(
-                    definition.part, *setup);
+                MachiningJobStorage::setupConfirmationFingerprint(definition, *setup);
             if (!setup->valid || !setup->confirmation.confirmed ||
                 setup->confirmation.confirmedInputFingerprint !=
                     expectedConfirmation) {

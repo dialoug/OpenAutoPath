@@ -6,6 +6,25 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 export type Face = { id: string; positions: number[]; indices: number[] };
 export type Segment = [[number, number, number], [number, number, number]];
+export type ViewportOverlayContext = {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  canvas: HTMLCanvasElement;
+  controls: OrbitControls;
+  meshes: THREE.Mesh[];
+  draw: () => void;
+  fit: () => void;
+  setFitObject: (object: THREE.Object3D | null) => void;
+};
+
+export function faceGeometry(face: Face) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(face.positions, 3));
+  geometry.setIndex(face.indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 type Props = {
   faces: Face[];
   highlighted: string[];
@@ -20,6 +39,7 @@ type Props = {
     cursor: number,
   ) => void;
   onPick: (face: string) => void;
+  mountOverlay?: (view: ViewportOverlayContext) => () => void;
 };
 
 export function Viewport({
@@ -32,6 +52,7 @@ export function Viewport({
   onReplayPosition,
   inspectStock,
   cameraTools = false,
+  mountOverlay,
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [gridVisible, setGridVisible] = useState(true);
@@ -39,10 +60,8 @@ export function Viewport({
     ((action: "fit" | "iso" | "top" | "in" | "out") => void) | null
   >(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
-  const state = useRef<{
-    scene: THREE.Scene;
+  const state = useRef<ViewportOverlayContext & {
     meshes: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[];
-    draw: () => void;
     centerOn: (position: THREE.Vector3) => void;
   } | null>(null);
   const [follow, setFollow] = useState(false);
@@ -80,15 +99,8 @@ export function Viewport({
     light.position.set(1, -2, 4);
     scene.add(light);
     const meshes = faces.map((face) => {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute(
-        "position",
-        new THREE.Float32BufferAttribute(face.positions, 3),
-      );
-      geo.setIndex(face.indices);
-      geo.computeVertexNormals();
       const mesh = new THREE.Mesh(
-        geo,
+        faceGeometry(face),
         new THREE.MeshStandardMaterial({
           color: 0x859aaa,
           roughness: 0.68,
@@ -124,17 +136,24 @@ export function Viewport({
     controls.target.copy(center);
     controls.update();
     const draw = () => renderer.render(scene, camera);
+    let fitObject: THREE.Object3D | null = null;
     const fit = () => {
+      const bounds = fitObject ? box.clone().expandByObject(fitObject) : box;
+      const fitCenter = bounds.getCenter(new THREE.Vector3());
+      const fitSpan = Math.max(bounds.getSize(new THREE.Vector3()).length(), 1);
       const direction = camera.position
         .clone()
         .sub(controls.target)
         .normalize();
       const distance =
-        (span / 2 / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) *
+        (fitSpan / 2 / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) *
         Math.max(1, 1 / camera.aspect) *
         (camera.aspect < 1.15 ? 1.12 : 0.93);
-      controls.target.copy(center);
-      camera.position.copy(center).addScaledVector(direction, distance);
+      camera.near = fitSpan / 10000;
+      camera.far = fitSpan * 100;
+      camera.updateProjectionMatrix();
+      controls.target.copy(fitCenter);
+      camera.position.copy(fitCenter).addScaledVector(direction, distance);
       controls.update();
       draw();
     };
@@ -202,8 +221,13 @@ export function Viewport({
     renderer.domElement.addEventListener("pointerup", end);
     state.current = {
       scene,
+      camera,
+      canvas: renderer.domElement,
+      controls,
       meshes,
       draw,
+      fit,
+      setFitObject(object) { fitObject = object; },
       centerOn(position) {
         camera.position.sub(controls.target).add(position);
         controls.target.copy(position);
@@ -228,6 +252,9 @@ export function Viewport({
       state.current = null;
     };
   }, [faces, cameraTools, replay]);
+  useEffect(() => {
+    if (state.current && mountOverlay) return mountOverlay(state.current);
+  }, [faces, cameraTools, replay, mountOverlay]);
   useEffect(() => {
     if (gridRef.current) {
       gridRef.current.visible = gridVisible;

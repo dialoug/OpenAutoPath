@@ -13,7 +13,8 @@ MoldSetupFace operationSetupFace(
 
 toolpath::HoleToolpathBatch bindCapturedRuntimeIdentities(
     const MachiningJobDefinition& definition,
-    const toolpath::HoleToolpathBatch& generated);
+    const toolpath::HoleToolpathBatch& generated,
+    const HoleSetupBindings& setupBindings);
 
 bool capturedRuntimeIdentitiesComplete(
     const MachiningJobDefinition& definition,

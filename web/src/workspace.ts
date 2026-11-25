@@ -8,6 +8,7 @@ export type Job = {
   state: string;
   stage?: string;
   error?: string;
+  sourceHash?: string;
 };
 
 const stageLabels: Record<string, string> = {
@@ -28,6 +29,7 @@ const stageLabels: Record<string, string> = {
   comparing_stock: "正在比较余料与成品",
   building_replay: "正在生成余料回放帧",
   exporting_nc: "正在生成参考 NC",
+  checking_fixtures: "正在检查夹具碰撞",
   reviewing_nc: "正在检查参考 NC",
   saving_project: "正在保存加工项目",
 };
@@ -115,6 +117,23 @@ export const families = {
   surface_finishing_operations: "曲面雕刻",
 } as const;
 export type Family = keyof typeof families;
+export type Vector = { x: number; y: number; z: number };
+export type Fixture = {
+  instance_id?: string;
+  setup_id?: string;
+  source_path: string;
+  source_fingerprint: string;
+  role: number;
+  translation: Vector;
+  rotation_deg: Vector;
+};
+export type FixtureCheck = {
+  setupId: string;
+  operation: string;
+  kind?: "hole" | "profile" | "pocket" | "surface_finishing";
+  status: "clear" | "failed" | "unchecked";
+  message: string;
+};
 export type Definition = Record<Family, Op[]> & {
   name: string;
   pocket_parameters: PocketSettings;
@@ -124,12 +143,16 @@ export type Definition = Record<Family, Op[]> & {
   setups: {
     id: string;
     work_offset: number;
-    origin: { x: number; y: number; z: number };
+    origin: Vector;
+    x_axis: Vector;
+    y_axis: Vector;
+    z_axis: Vector;
     valid: boolean;
     axis_mapping: string;
     operator_instruction: string;
     confirmation: { confirmed: boolean };
   }[];
+  collision_scene?: { confirmed: boolean; models: Fixture[] };
   part: { source_path: string };
   stock: {
     source_kind: number;

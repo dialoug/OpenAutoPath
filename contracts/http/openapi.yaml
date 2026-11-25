@@ -251,6 +251,27 @@ paths:
         '400': {description: Invalid request}
         '404': {description: Referenced resource is unavailable in this session}
         '429': {description: Queue full}
+  /api/models/{id}/projects/fixtures/check:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+    post:
+      summary: Check enabled hole and profile toolpaths against fixtures bound to their setups
+      description: Each collision_scene.models entry uses a setup_id, instance_id, STEP source_fingerprint, and setup-local translation and rotation_deg. The job result.json contains fixtureChecks with the operation kind and status for enabled operations in fixture-bound setups.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [document]
+              properties:
+                document: {type: object}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '400': {description: Invalid request}
+        '404': {description: Referenced resource is unavailable in this session}
+        '429': {description: Queue full}
   /api/models/{id}/projects/export:
     parameters:
       - {$ref: '#/components/parameters/id'}

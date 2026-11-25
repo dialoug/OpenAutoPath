@@ -46,6 +46,9 @@ public:
     static std::string setupInputFingerprint(
         const PartDefinition& part,
         const SetupDefinition& setup);
+    static std::string setupConfirmationFingerprint(
+        const MachiningJobDefinition& definition,
+        const SetupDefinition& setup);
     // 源文件内容指纹（分块 SHA-256），用于零件/碰撞模型变更检测。
     static std::string sourceFileFingerprint(const std::string& filePath,
                                          std::string* error = nullptr);

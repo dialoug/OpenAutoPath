@@ -103,6 +103,9 @@ struct CollisionModelReference {
     // STEP 模型坐标到当前工件/机床场景坐标的刚体定位（角度为度）。
     JobVector3 translation;
     JobVector3 rotationDeg;
+    // Bound fixtures use the setup's local frame. Empty setup IDs are legacy references.
+    std::string setupId;
+    std::string instanceId;
 };
 
 // 碰撞场景定义：参与机床/夹具仿真的外部模型引用集合及人工确认标记。

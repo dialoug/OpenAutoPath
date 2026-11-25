@@ -42,13 +42,13 @@ JobOperationState generatedState(
 
 // 自动模式捕获:按选择计划批次创建工序。装夹面(索引+面)与刀具(指纹)已在
 // 定义中存在的直接复用,否则新建 Setup/ToolController;批次按顺序编号。
-void addAutomaticDefinitions(
+HoleSetupBindings addAutomaticDefinitions(
     MachiningJobDefinition& definition,
     const HoleJobCaptureRequest& request,
     JobOperationState state)
 {
     const tooling::HoleToolSelectionPlan& plan = *request.automaticSelection;
-    std::map<std::tuple<int, MoldSetupFace>, std::string> setups;
+    HoleSetupBindings setups;
     std::map<std::string, std::string> controllers;
     for (const SetupDefinition& setup : definition.setups) {
         setups.emplace(
@@ -108,6 +108,7 @@ void addAutomaticDefinitions(
             definition, operation);
         definition.holeOperations.push_back(std::move(operation));
     }
+    return setups;
 }
 
 } // namespace oap::manufacturing::hole_job_detail

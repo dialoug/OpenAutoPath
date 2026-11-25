@@ -176,7 +176,7 @@ void run(const std::string& fileName)
         throw std::runtime_error(requestError);
     const auto request = oap::JsonDocument::fromJson(requestBytes).object();
     const auto action = request.value("action").toString();
-    static constexpr std::string_view projectActions[]{"project", "rebuild", "simulate", "replay", "stock",
+    static constexpr std::string_view projectActions[]{"project", "rebuild", "simulate", "replay", "stock", "fixture-audit",
                                      "setups",  "export",  "holes",    "plan"};
     const bool projectAction = std::ranges::find(projectActions, action) != std::end(projectActions);
     if (request.value("version").toInt() != 1 ||

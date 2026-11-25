@@ -12,6 +12,7 @@ import {
   type Job,
   type Project,
   type Library,
+  type FixtureCheck,
 } from "./workspace";
 import type { Face } from "./Viewport";
 import { NcReview, type NcProgram } from "./NcReview";
@@ -64,6 +65,7 @@ export function WorkspacePanel({
     issues: string[];
   };
   const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [fixtureChecks, setFixtureChecks] = useState<FixtureCheck[] | null>(null);
   const [nc, setNC] = useState<{ job: string; programs: NcProgram[] } | null>(
     null,
   );
@@ -105,6 +107,7 @@ export function WorkspacePanel({
         },
       ));
     setCoverage((details && details.holeCoverage) || null);
+    setFixtureChecks(null);
     setNC(
       details && details.programCount
         ? {
@@ -121,12 +124,12 @@ export function WorkspacePanel({
     localStorage.setItem(key, id);
     return details && details.programCount ? "output" : "operations";
   }
-  async function work(fn: () => Promise<void>) {
+  async function work<T>(fn: () => Promise<T>) {
     setBusy(true);
     setError("");
     setCancelled(false);
     try {
-      await fn();
+      return await fn();
     } catch (e) {
       if (!life.current.signal.aborted) {
         if (e instanceof JobCancelled) setCancelled(true);
@@ -151,6 +154,7 @@ export function WorkspacePanel({
   const discard = () => !dirty || window.confirm("放弃当前未保存的修改？");
   function edit(value: Library | Project) {
     setNC(null);
+    setFixtureChecks(null);
     setDoc(value);
     setCoverage(null);
     setDirty(true);
@@ -195,6 +199,21 @@ export function WorkspacePanel({
     });
   }
   const visible = doc ? page : "files";
+  async function stepAsset(asset: string | File) {
+    if (typeof asset === "string") {
+      const job = items.find((item) => item.id === asset);
+      if (!job) throw Error("找不到上传的 STEP");
+      return job;
+    }
+    const signal = life.current.signal;
+    return waitForJob(
+      await json<Job>("/api/models?name=" + encodeURIComponent(asset.name), {
+        method: "POST", body: asset, signal,
+      }),
+      signal,
+      setPending,
+    );
+  }
   return (
     <dialog
       ref={dialog}
@@ -332,26 +351,14 @@ export function WorkspacePanel({
                   <ProjectEditor
                     view={visible === "setup" ? "setup" : "operations"}
                     value={doc as Project}
+                    faces={faces}
                     change={edit}
                     cutters={cutters}
                     assets={items.filter((j) => j.action === "analyze")}
                     bindStock={(asset) =>
                       void work(async () => {
                         const signal = life.current.signal;
-                        const stockId =
-                          typeof asset === "string"
-                            ? asset
-                            : (
-                                await waitForJob(
-                                  await json<Job>(
-                                    "/api/models?name=" +
-                                      encodeURIComponent(asset.name),
-                                    { method: "POST", body: asset, signal },
-                                  ),
-                                  signal,
-                                  setPending,
-                                )
-                              ).id;
+                        const stockId = (await stepAsset(asset)).id;
                         const j = await submit(
                           url + "/stock",
                           { document: doc, stockId },
@@ -360,6 +367,14 @@ export function WorkspacePanel({
                         );
                         await open(j.id);
                         await reload();
+                      })
+                    }
+                    loadFixture={(asset) =>
+                      work(async () => {
+                        const file = await stepAsset(asset);
+                        if (!file.sourceHash) throw Error("夹具缺少文件指纹，请重新上传 STEP");
+                        await reload();
+                        return file;
                       })
                     }
                     simulate={simulate}
@@ -400,6 +415,31 @@ export function WorkspacePanel({
                 </div>
               )}
               <div className="docActions">
+                {"job" in doc && visible === "setup" && !!doc.job.collision_scene?.models.length && (
+                  <section>
+                    <button onClick={() => void work(async () => {
+                      setFixtureChecks(null);
+                      const signal = life.current.signal;
+                      const job = await submit(url + "/fixtures/check", { document: doc }, signal, setPending);
+                      const report = await json<{ fixtureChecks: FixtureCheck[] }>(artifact(job.id, "result.json"), { signal });
+                      setFixtureChecks(report.fixtureChecks);
+                    })}>检查夹具碰撞</button>
+                    {fixtureChecks && (
+                      <div role="status">
+                        {fixtureChecks.length === 0 && <p>没有使用已绑定夹具的启用工序。</p>}
+                        {fixtureChecks.map((check) => (
+                          <p key={check.operation}>
+                            {check.setupId} · {check.operation} · {
+                              check.status === "unchecked" ? "未检查" :
+                                (check.kind === "profile" ? "外轮廓刀路" : "孔刀路") +
+                                "夹具检查" + (check.status === "clear" ? "通过" : "失败")
+                            }{check.message && " · " + check.message}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
                 {!isLib && visible === "operations" && (
                   <PlanningForm
                     features={features}

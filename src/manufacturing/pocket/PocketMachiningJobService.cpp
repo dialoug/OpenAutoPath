@@ -386,6 +386,8 @@ void discardUnreferencedResources(
         retainedSetups.insert(operation.setupId);
         retainedControllers.insert(operation.toolControllerId);
     }
+    for (const auto& fixture : definition.collisionScene.models)
+        retainedSetups.insert(fixture.setupId);
     std::erase_if(
         definition.setups,
         [&retainedSetups](const SetupDefinition& setup) {

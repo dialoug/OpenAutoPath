@@ -1,5 +1,6 @@
 // 孔刀路总调度器：准备输入、按装夹分组、优化当前刀具批次的独立任务顺序。
 #include "toolpath/hole/HoleMachining.h"
+#include "toolpath/core/ToolpathProgram.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,49 @@ using detail::kHoleTolerance;
 using detail::makeHoleFrame;
 using detail::optimizeHoleVisitOrder;
 using detail::repairUnsafeHoleVisitOrder;
+
+std::string checkFixedAxisFixtureClearance(
+    const ToolpathOperation& operation,
+    const gp_Vec& inwardAxis,
+    const HoleRapidPlanningContext& context,
+    ToolpathParams params)
+{
+    const auto& tool = operation.tool;
+    if (!tool.valid || tool.diameter <= 0.0 || tool.cuttingEdgeLength <= 0.0 ||
+        tool.overallLength < tool.cuttingEdgeLength ||
+        (tool.overallLength > tool.cuttingEdgeLength && tool.shankDiameter <= 0.0) ||
+        tool.holderDiameter <= 0.0 || tool.holderLength <= 0.0) {
+        return "夹具检查需要完整的刀具、刀杆和刀柄尺寸";
+    }
+    if (operation.moves.empty())
+        return "工序没有可检查的移动";
+    params.tool.diameter = tool.diameter;
+    params.tool.cuttingEdgeLength = tool.cuttingEdgeLength;
+    params.tool.overallLength = tool.overallLength;
+    params.tool.shankDiameter = tool.shankDiameter;
+    params.tool.holderDiameter = tool.holderDiameter;
+    params.tool.holderLength = tool.holderLength;
+    params.tool.spindleEnvelopeDiameter = tool.spindleEnvelopeDiameter;
+    params.tool.spindleEnvelopeLength = tool.spindleEnvelopeLength;
+    params.hole.collisionEnvelopeMode = HoleCollisionEnvelopeMode::ToolAssemblySolidSweep;
+    HoleMachiningResult result;
+    HoleRapidPlanner planner(&context, params, result);
+    if (planner.acceptAxis(inwardAxis, operation.operationId) &&
+        planner.validateNonCuttingMoves(operation.moves, operation.operationId) &&
+        planner.validateCuttingGeometry(operation.moves, operation.primitives, operation.operationId)) {
+        return {};
+    }
+    return result.diagnostics.empty() ? "无法完成夹具扫掠检查" : result.diagnostics.back().message;
+}
+
+std::string checkHoleFixtureClearance(
+    const ToolpathOperation& operation,
+    const gp_Vec& inwardAxis,
+    const HoleRapidPlanningContext& context,
+    ToolpathParams params)
+{
+    return checkFixedAxisFixtureClearance(operation, inwardAxis, context, params);
+}
 
 namespace {
 

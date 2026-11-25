@@ -138,4 +138,19 @@ public:
 
 const char* holeMachiningStrategyZh(HoleMachiningStrategy strategy);
 
+struct ToolpathOperation;
+// Sweeps the fixed-axis tool assembly against the setup's fixtures in path coordinates.
+// Used by hole and profile operations. Returns the first collision or incomplete check.
+std::string checkFixedAxisFixtureClearance(
+    const ToolpathOperation& operation,
+    const gp_Vec& inwardAxis,
+    const HoleRapidPlanningContext& context,
+    ToolpathParams params);
+
+std::string checkHoleFixtureClearance(
+    const ToolpathOperation& operation,
+    const gp_Vec& inwardAxis,
+    const HoleRapidPlanningContext& context,
+    ToolpathParams params);
+
 } // namespace oap::toolpath

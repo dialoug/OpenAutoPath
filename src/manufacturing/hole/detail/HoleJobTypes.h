@@ -2,12 +2,16 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "manufacturing/hole/HoleMachiningJobService.h"
 
 namespace oap::manufacturing::hole_job_detail {
+
+using HoleSetupBindings = std::map<std::tuple<int, MoldSetupFace>, std::string>;
 
 //
 // 职责:孔的"稳定操作身份"——在 Job 定义变更前后依据装夹面/相位/阶段键

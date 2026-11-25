@@ -16,6 +16,8 @@
 #include "NcReview.h"
 #include "toolpath/program/validation/ToolpathProgramValidator.h"
 #include "toolpath/core/PocketToolBinding.h"
+#include "toolpath/core/simulation/StockModelLoader.h"
+#include "toolpath/hole/HoleMachining.h"
 #include "toolpath/pocket/program/PocketToolpathExport.h"
 #include <map>
 #include <sstream>
@@ -30,12 +32,20 @@
 #include "toolpath/program/ToolpathProgramExport.h"
 #include "tooling/adapter/AssignedToolContext.h"
 #include <TopoDS_Iterator.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopExp_Explorer.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <gp_Quaternion.hxx>
 #include <set>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 
 namespace oap::worker
 {
@@ -217,10 +227,185 @@ oap::JsonArray point(const gp_Pnt &p)
     return {p.X(), p.Y(), p.Z()};
 }
 
+using FixtureReferences = std::vector<const CollisionModelReference*>;
+
+// Older planning jobs could prune a setup while retaining its fixture records.
+// A generated setup ID identifies the original face even after that setup is lost.
+void recoverFixtureSetups(MachiningJob &job, const toolpath::MoldSetupWorkFrames &frames)
+{
+    constexpr std::array<std::string_view, 6> faceTokens{
+        "posz", "posx", "posy", "negx", "negy", "negz"};
+    auto &definition = job.definition();
+    std::array<bool, 6> usedIndices{};
+    for (const auto &setup : definition.setups)
+        usedIndices.at(setup.setupIndex) = true;
+    for (const auto &fixture : definition.collisionScene.models)
+    {
+        const std::string_view id = fixture.setupId;
+        const auto prefix = id.rfind("setup-");
+        if (prefix == std::string_view::npos || (prefix && id[prefix - 1] != '-') ||
+            job.setupById(fixture.setupId))
+            continue;
+        const auto suffix = id.substr(prefix + 6);
+        if (suffix.size() != 6 || suffix[0] < '1' || suffix[0] > '6' || suffix[1] != '-')
+            continue;
+        const auto token = std::ranges::find(faceTokens, suffix.substr(2));
+        if (token == faceTokens.end())
+            continue;
+        const auto face = static_cast<MoldSetupFace>(token - faceTokens.begin());
+        const auto *frame = frames.forFace(face);
+        if (!frame || !frame->valid)
+            continue;
+        auto index = static_cast<std::size_t>(suffix[0] - '1');
+        if (usedIndices[index])
+        {
+            const auto freeIndex = std::ranges::find(usedIndices, false);
+            if (freeIndex == usedIndices.end())
+                continue;
+            index = static_cast<std::size_t>(freeIndex - usedIndices.begin());
+        }
+        usedIndices[index] = true;
+        SetupDefinition setup;
+        setup.id = fixture.setupId;
+        setup.setupIndex = static_cast<int>(index);
+        setup.face = face;
+        definition.setups.push_back(std::move(setup));
+    }
+}
+
+FixtureReferences fixturesForSetup(const MachiningJobDefinition &definition, const std::string &setupId)
+{
+    FixtureReferences result;
+    for (const auto &fixture : definition.collisionScene.models)
+        if (!fixture.setupId.empty() && fixture.setupId == setupId)
+            result.push_back(&fixture);
+    return result;
+}
+
+toolpath::HoleRapidPlanningContext fixtureContext(
+    const FixtureReferences &fixtures, const toolpath::MoldFaceSetupWorkFrame &frame,
+    const oap::JsonObject &files, std::map<std::string, TopoDS_Shape> &shapes)
+{
+    toolpath::HoleRapidPlanningContext context;
+    for (const auto *fixture : fixtures)
+    {
+        const auto &hash = fixture->sourceFingerprint;
+        auto shape = shapes.find(hash);
+        if (shape == shapes.end())
+        {
+            const auto path = files[hash].toString();
+            if (path.empty())
+                throw std::runtime_error("请上传与项目指纹匹配的夹具 STEP：" + fixture->sourcePath);
+            if (MachiningJobStorage::sourceFileFingerprint(path) != hash)
+                throw std::runtime_error("夹具 STEP 指纹校验失败：" + fixture->sourcePath);
+            const auto loaded = toolpath::StockModelLoader().loadStep(path);
+            if (!loaded.ok() || !TopExp_Explorer(loaded.shape, TopAbs_SOLID).More() ||
+                !BRepCheck_Analyzer(loaded.shape).IsValid())
+                throw std::runtime_error("夹具 STEP 缺少有效的三维实体：" + fixture->sourcePath);
+            shape = shapes.emplace(hash, loaded.shape).first;
+        }
+        constexpr double radians = std::numbers::pi / 180.0;
+        gp_Quaternion rotation;
+        rotation.SetEulerAngles(gp_Extrinsic_XYZ, fixture->rotationDeg.x * radians,
+                                fixture->rotationDeg.y * radians, fixture->rotationDeg.z * radians);
+        gp_Trsf pose;
+        pose.SetRotation(rotation);
+        pose.SetTranslationPart(gp_Vec(fixture->translation.x, fixture->translation.y, fixture->translation.z));
+        const auto world = frame.worldToSetupTransform.Inverted() * pose;
+        context.collisionScene.addBody(fixture->sourcePath + " [" + fixture->instanceId + "]",
+                                       toolpath::CollisionBodyRole::Fixture,
+                                       shape->second.Moved(TopLoc_Location(world)));
+    }
+    return context;
+}
+
+struct FixtureAudit {
+    oap::JsonArray checks;
+    std::string firstFailure;
+};
+
+bool supportsFixtureAudit(JobOperationKind kind)
+{
+    return kind == JobOperationKind::Hole || kind == JobOperationKind::Profile;
+}
+
+std::set<JobOperationKind> fixtureAuditFamilies(const MachiningJobDefinition &definition)
+{
+    std::set<JobOperationKind> kinds;
+    for (const auto &op : MachiningOperationService::operations(definition))
+        if (op.enabled && supportsFixtureAudit(op.kind) && !fixturesForSetup(definition, op.setupId).empty())
+            kinds.insert(op.kind);
+    return kinds;
+}
+
+FixtureAudit auditFixtures(const MachiningJob &job, std::span<const RebuiltOperation> rebuilt,
+                           const oap::JsonObject &request, const toolpath::MoldSetupWorkFrames &frames,
+                           const std::string &onlyOperation = {})
+{
+    FixtureAudit audit;
+    const auto operations = MachiningOperationService::operations(job.definition());
+    struct PathToCheck {
+        const toolpath::ToolpathOperation* operation;
+        const toolpath::ToolpathParams* params;
+    };
+    std::map<std::string, std::vector<PathToCheck>> pathsByOperation;
+    for (const auto &family : rebuilt)
+        for (const auto &path : family.program.operations)
+            pathsByOperation[MachiningOperationService::formalOperationIdForRuntime(job.definition(), path.operationId)]
+                .push_back({&path, &family.params});
+    const auto files = request["fixtureFiles"].toObject();
+    std::map<std::string, TopoDS_Shape> shapes;
+    std::map<std::string, toolpath::HoleRapidPlanningContext> contexts;
+    for (const auto &op : operations)
+    {
+        if (!op.enabled || (!onlyOperation.empty() && op.id != onlyOperation))
+            continue;
+        const auto fixtures = fixturesForSetup(job.definition(), op.setupId);
+        if (fixtures.empty())
+            continue;
+        std::string message;
+        std::string status = "unchecked";
+        if (!supportsFixtureAudit(op.kind))
+            message = "当前夹具扫掠检查支持孔加工和外轮廓";
+        else if (!pathsByOperation.contains(op.id))
+        {
+            message = "工序没有重建出可检查的刀路";
+            status = "failed";
+        }
+        else
+        {
+            const auto *setup = job.setupById(op.setupId);
+            const auto *frame = setup ? frames.forFace(setup->face) : nullptr;
+            if (!frame || !frame->valid)
+                throw std::runtime_error("夹具绑定的装夹坐标无效：" + op.setupId);
+            auto context = contexts.find(op.setupId);
+            if (context == contexts.end())
+                context = contexts.emplace(op.setupId, fixtureContext(fixtures, *frame, files, shapes)).first;
+            const gp_Vec inward = gp_Vec(frame->setupWorkFrame.Direction()).Reversed();
+            for (const auto &path : pathsByOperation.at(op.id))
+            {
+                message = toolpath::checkFixedAxisFixtureClearance(
+                    *path.operation, inward, context->second, *path.params);
+                if (!message.empty())
+                    break;
+            }
+            status = message.empty() ? "clear" : "failed";
+        }
+        if (!message.empty() && audit.firstFailure.empty())
+            audit.firstFailure = "装夹 " + op.setupId + "，工序 " + op.id + "：" + message;
+        audit.checks.append(oap::JsonObject{
+            {"setupId", op.setupId}, {"operation", op.id}, {"kind", jobOperationKindId(op.kind)},
+            {"status", status}, {"message", message}});
+    }
+    return audit;
+}
+
 ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &index,
                                        const toolpath::HoleRapidPlanningContext &context,
                                        std::map<JobOperationKind, toolpath::ToolpathParams> &parameters,
-                                       const std::string &stockPath, const ipw::IpwExecutionOptions &options)
+                                       const std::string &stockPath, const ipw::IpwExecutionOptions &options,
+                                       const oap::JsonObject &request, const toolpath::MoldSetupWorkFrames &frames,
+                                       bool checkFixtures)
 {
     std::set<JobOperationKind> kinds;
     for (const auto &operation : MachiningOperationService::operations(job.definition()))
@@ -228,8 +413,22 @@ ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &ind
             kinds.insert(operation.kind);
     if (kinds.empty())
         throw std::runtime_error("没有启用的加工工序");
+    const auto auditedFamilies = checkFixtures ? fixtureAuditFamilies(job.definition()) : std::set<JobOperationKind>{};
+    std::vector<RebuiltOperation> rebuiltForAudit;
     for (auto kind : kinds)
-        parameters.emplace(kind, rebuildFamily(job, kind, index, context, stockPath).params);
+    {
+        auto rebuilt = rebuildFamily(job, kind, index, context, stockPath);
+        parameters.emplace(kind, rebuilt.params);
+        if (auditedFamilies.contains(kind))
+            rebuiltForAudit.push_back(std::move(rebuilt));
+    }
+    if (checkFixtures)
+    {
+        reportStage("checking_fixtures");
+        const auto audit = auditFixtures(job, rebuiltForAudit, request, frames);
+        if (!audit.firstFailure.empty())
+            throw std::runtime_error(audit.firstFailure);
+    }
     reportStage("preparing_stock");
     std::vector<TopoDS_Shape> units;
     for (TopoDS_Iterator it(context.obstacleShape); it.More(); it.Next())
@@ -272,17 +471,23 @@ void selectPrefix(MachiningJobDefinition &def, const std::string &last)
 void confirmSetups(MachiningJob &job, toolpath::MoldSetupWorkFrames frames, const oap::JsonArray &ids)
 {
     auto &def = job.definition();
+    std::set<std::string> confirmed;
     for (const auto &setup : def.setups)
         frames.setConfirmed(setup.face, false);
     for (const auto &id : ids)
     {
-        const auto *setup = job.setupById(id.toString());
+        const auto setupId = id.toString();
+        const auto *setup = job.setupById(setupId);
         if (!setup || !setup->valid || !frames.setConfirmed(setup->face, true))
             throw std::runtime_error("无法确认无效装夹");
+        confirmed.insert(setupId);
     }
     MachiningJobApplicationService::captureSetups(
         def, frames, oap::utcTimestamp(),
         "browser-session");
+    for (auto &setup : def.setups)
+        if (!confirmed.contains(setup.id))
+            setup.confirmation = {};
 }
 
 oap::JsonArray ncMachiningWarnings(const MachiningJob &job, JobOperationKind kind)
@@ -456,10 +661,11 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         throw std::runtime_error(error);
     if (def.part.sourceFingerprint != modelHash(request))
         throw std::runtime_error("项目引用的 STEP 指纹与当前模型不一致");
+    recoverFixtureSetups(job, frames);
     // Keep imported collision references in portable project versions.
-    auto collisionScene = std::move(def.collisionScene);
+    const auto collisionScene = def.collisionScene;
     MachiningJobApplicationService::rebindLoadedSetups(def, frames);
-    def.collisionScene = std::move(collisionScene);
+    def.collisionScene = collisionScene;
     for (const auto &setup : def.setups)
         frames.setConfirmed(setup.face, setup.confirmation.confirmed);
     const auto action = request["action"].toString();
@@ -474,12 +680,37 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         def.stock.sourcePath = oap::pathUtf8(oap::utf8Path(request["stockName"].toString()).filename());
         def.stock.sourceFingerprint = expected;
     }
-    const bool computing = action == "plan" || action == "rebuild" || action == "simulate" ||
+    const bool usesStock = action == "plan" || action == "rebuild" || action == "simulate" ||
                            action == "export" || action == "holes" || action == "replay";
-    if (computing && def.stock.sourceKind == StockSourceKind::StepModel && stockPath.empty())
+    if (usesStock && def.stock.sourceKind == StockSourceKind::StepModel && stockPath.empty())
         throw std::runtime_error("请在加工项目中绑定与毛坯指纹匹配的 STEP");
-    if (computing && !def.collisionScene.models.empty())
-        throw std::runtime_error("当前 Web 版不支持计算含外部碰撞模型的项目");
+    std::set<std::string> fixtureIds;
+    for (const auto &fixture : def.collisionScene.models)
+    {
+        if (fixture.setupId.empty())
+        {
+            if (usesStock || action == "fixture-audit")
+                throw std::runtime_error("请先处理未绑定到装夹的历史碰撞模型：" + fixture.sourcePath);
+            continue;
+        }
+        const auto *setup = job.setupById(fixture.setupId);
+        if (!setup || !setup->valid)
+            throw std::runtime_error("夹具 " + fixture.sourcePath + " 引用的装夹缺失或无效：" + fixture.setupId);
+        if (fixture.instanceId.empty() ||
+            !fixtureIds.insert(fixture.instanceId).second || fixture.sourceFingerprint.size() != 64 ||
+            fixture.role != toolpath::CollisionBodyRole::Fixture)
+            throw std::runtime_error("夹具引用无效：" + fixture.sourcePath);
+    }
+    const bool hasFixtures = !fixtureIds.empty();
+    if (action == "fixture-audit")
+    {
+        std::vector<RebuiltOperation> rebuiltForAudit;
+        for (const auto kind : fixtureAuditFamilies(def))
+            rebuiltForAudit.push_back(rebuildFamily(job, kind, index, context, stockPath));
+        reportStage("checking_fixtures");
+        const auto audit = auditFixtures(job, rebuiltForAudit, request, frames);
+        return {{"fixtureChecks", audit.checks}};
+    }
     if (request.contains("appendFile"))
         appendGeneratedHole(def, request["appendFile"].toString());
     if (action == "setups")
@@ -533,7 +764,8 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
             }
         }
         std::map<JobOperationKind, toolpath::ToolpathParams> parameters;
-        const auto simulation = executeProject(job, index, context, parameters, stockPath, options);
+        const auto simulation = executeProject(job, index, context, parameters, stockPath, options,
+                                               request, frames, action == "export" && hasFixtures);
         if (action == "replay") {
             reportStage("building_replay");
             return replayResult(job, !through.empty(), quality);
@@ -560,7 +792,19 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     selectOperation(subset.pocketOperations, id);
     selectOperation(subset.profileOperations, id);
     selectOperation(subset.finishingOperations, id);
-    auto [program, params, report] = rebuildFamily(selected, it->kind, index, context, stockPath);
+    const auto rebuilt = rebuildFamily(selected, it->kind, index, context, stockPath);
+    const auto &[program, params, report] = rebuilt;
+    if (hasFixtures && !fixturesForSetup(def, it->setupId).empty())
+    {
+        const auto *setup = job.setupById(it->setupId);
+        if (!setup->confirmation.confirmed)
+            throw std::runtime_error("请先核对并确认工序的夹具装夹 " + it->setupId);
+        reportStage("checking_fixtures");
+        const auto audit = auditFixtures(selected, std::span(&rebuilt, 1), request, frames, id);
+        if (!audit.firstFailure.empty())
+            throw std::runtime_error(audit.firstFailure);
+        result.insert("fixtureChecks", audit.checks);
+    }
     if (it->kind == JobOperationKind::Pocket) {
         const auto actual = std::find_if(subset.pocketOperations.begin(), subset.pocketOperations.end(),
                                          [&](const auto& op){ return op.id == id; });

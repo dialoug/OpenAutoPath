@@ -148,7 +148,8 @@ std::optional<std::size_t> capturedDefinitionForRuntime(
 // 可回溯到稳定定义;同时把诊断/问题条目的 operationId 一并重绑。
 toolpath::HoleToolpathBatch bindCapturedRuntimeIdentities(
     const MachiningJobDefinition& definition,
-    const toolpath::HoleToolpathBatch& generated)
+    const toolpath::HoleToolpathBatch& generated,
+    const HoleSetupBindings& setupBindings)
 {
     toolpath::HoleToolpathBatch result = generated;
     std::vector<std::size_t> localIndices(
@@ -156,6 +157,14 @@ toolpath::HoleToolpathBatch bindCapturedRuntimeIdentities(
     std::map<std::string, std::string> reboundIds;
     for (toolpath::HoleMachiningOperation& runtime :
          result.machining.operations) {
+        // Batch indices are local to this run. A retained setup may already
+        // occupy that index, or reuse another index for the same face.
+        const auto binding = setupBindings.find({runtime.setupIndex, runtime.setupFace});
+        if (binding != setupBindings.end()) {
+            const auto setup = std::ranges::find(definition.setups, binding->second, &SetupDefinition::id);
+            if (setup != definition.setups.end())
+                runtime.setupIndex = setup->setupIndex;
+        }
         const std::optional<std::size_t> definitionIndex =
             capturedDefinitionForRuntime(definition, runtime);
         if (!definitionIndex)

@@ -9,7 +9,7 @@ namespace oap::manufacturing::hole_job_detail {
 JobOperationState generatedState(
     const toolpath::HoleToolpathBatch& batch);
 
-void addAutomaticDefinitions(
+HoleSetupBindings addAutomaticDefinitions(
     MachiningJobDefinition& definition,
     const HoleJobCaptureRequest& request,
     JobOperationState state);

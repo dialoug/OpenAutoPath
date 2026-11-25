@@ -262,6 +262,166 @@ func TestNativeCAMWorkflow(t *testing.T) {
 		t.Fatal("external fixture reference lost on save")
 	}
 	wait(call("POST", projectURL+"/simulate", docRequest(readProject(fixture), nil), 202), "failed")
+	var fixtureDoc map[string]any
+	if err := json.Unmarshal(project, &fixtureDoc); err != nil {
+		t.Fatal(err)
+	}
+	fixtureDef := fixtureDoc["job"].(map[string]any)
+	hole := fixtureDef["hole_operations"].([]any)[0].(map[string]any)
+	setupID := hole["setup_id"].(string)
+	var otherSetup string
+	var activeSetup map[string]any
+	for _, entry := range fixtureDef["setups"].([]any) {
+		setup := entry.(map[string]any)
+		if setup["id"] == setupID {
+			activeSetup = setup
+		} else {
+			otherSetup = setup["id"].(string)
+		}
+	}
+	if activeSetup == nil {
+		t.Fatal("sample is missing its active setup")
+	}
+	if otherSetup == "" {
+		// A single-hole project may only have one saved setup. Add another
+		// face so the audit can verify that fixture placement is isolated.
+		other := make(map[string]any)
+		for key, value := range activeSetup {
+			other[key] = value
+		}
+		otherSetup = "fixture-other-face"
+		nextFace := (int(activeSetup["face"].(float64)) + 1) % 6
+		other["id"], other["face"], other["setup_index"], other["work_offset"] =
+			otherSetup, nextFace, nextFace, nextFace+1
+		fixtureDef["setups"] = append(fixtureDef["setups"].([]any), other)
+	}
+	pose := map[string]any{"x": 500.0, "y": 500.0, "z": 0.0}
+	binding := map[string]any{
+		"instance_id": "test-clamp", "setup_id": setupID, "source_path": "fixture.step",
+		"source_fingerprint": model.SourceHash, "role": 1, "translation": pose,
+		"rotation_deg": map[string]float64{"x": 0, "y": 0, "z": 0},
+	}
+	fixtureDef["collision_scene"] = map[string]any{"confirmed": false, "models": []any{binding}}
+	fixtureDocument := func() []byte {
+		t.Helper()
+		data, e := json.Marshal(fixtureDoc)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return data
+	}
+	type fixtureCheck struct{ SetupID, Operation, Kind, Status, Message string }
+	checkFixtures := func(document []byte) []fixtureCheck {
+		t.Helper()
+		audit := wait(call("POST", projectURL+"/fixtures/check", docRequest(document, nil), 202), "done")
+		var out struct {
+			FixtureChecks []fixtureCheck
+		}
+		if e := json.Unmarshal(call("GET", "/api/jobs/"+audit.ID+"/files/result.json", nil, 200), &out); e != nil {
+			t.Fatal(e)
+		}
+		return out.FixtureChecks
+	}
+	stored := wait(call("POST", projectURL, docRequest(fixtureDocument(), nil), 202), "done")
+	if !bytes.Contains(readProject(stored), []byte("test-clamp")) {
+		t.Fatal("bound fixture did not survive project save")
+	}
+	if checks := checkFixtures(fixtureDocument()); len(checks) != 1 || checks[0].Status != "clear" || checks[0].SetupID != setupID || checks[0].Operation != id || checks[0].Kind != "hole" {
+		t.Fatalf("distant fixture did not clear the intended operation: %+v", checks)
+	}
+	confirmation := wait(call("POST", projectURL+"/setups",
+		docRequest(fixtureDocument(), map[string]any{"confirmedSetups": []string{setupID}}), 202), "done")
+	if e := json.Unmarshal(readProject(confirmation), &fixtureDoc); e != nil {
+		t.Fatal(e)
+	}
+	wait(call("POST", projectURL+"/export", docRequest(fixtureDocument(), nil), 202), "done")
+	// Place a solid area of the reused sample at the first hole movement, in
+	// the operation's local setup frame after a 90-degree fixture rotation.
+	binding = fixtureDoc["job"].(map[string]any)["collision_scene"].(map[string]any)["models"].([]any)[0].(map[string]any)
+	pose = binding["translation"].(map[string]any)
+	binding["rotation_deg"].(map[string]any)["z"] = 90.0
+	for axisIndex, axisName := range []string{"x", "y", "z"} {
+		axis := activeSetup[axisName+"_axis"].(map[string]any)
+		origin := activeSetup["origin"].(map[string]any)
+		local := 0.0
+		for i, name := range []string{"x", "y", "z"} {
+			local += (path[0][0][i] - origin[name].(float64)) * axis[name].(float64)
+		}
+		pose[axisName] = local - []float64{-15, 40, 5}[axisIndex]
+	}
+	binding["setup_id"] = otherSetup
+	if checks := checkFixtures(fixtureDocument()); len(checks) != 0 {
+		t.Fatalf("fixture on another setup affected the operation: %+v", checks)
+	}
+	binding["setup_id"] = setupID
+	if checks := checkFixtures(fixtureDocument()); len(checks) != 1 || checks[0].Status != "failed" ||
+		!strings.Contains(checks[0].Message, "collides") || !strings.Contains(checks[0].Message, "test-clamp") {
+		t.Fatalf("intersecting fixture did not report its collision: %+v", checks)
+	}
+	stale := wait(call("POST", projectURL+"/export", docRequest(fixtureDocument(), nil), 202), "failed")
+	if !strings.Contains(stale.Error, "确认") {
+		t.Fatalf("fixture pose change did not invalidate confirmation: %s", stale.Error)
+	}
+	confirmation = wait(call("POST", projectURL+"/setups",
+		docRequest(fixtureDocument(), map[string]any{"confirmedSetups": []string{setupID}}), 202), "done")
+	blocked := wait(call("POST", projectURL+"/export", docRequest(readProject(confirmation), nil), 202), "failed")
+	if !strings.Contains(blocked.Error, "collides") {
+		t.Fatalf("fixture collision did not block confirmed export: %s", blocked.Error)
+	}
+	call("GET", "/api/jobs/"+blocked.ID+"/files/programs.zip", nil, 404)
+	// Older re-planning could save fixture bindings after dropping their
+	// setup. Reconstruct the original face, then keep it during replanning.
+	var orphaned map[string]any
+	if e := json.Unmarshal(readProject(blank), &orphaned); e != nil {
+		t.Fatal(e)
+	}
+	orphanedJob := orphaned["job"].(map[string]any)
+	orphanedJob["collision_scene"] = map[string]any{
+		"models": []any{map[string]any{
+			"instance_id": "orphaned-fixture", "setup_id": "setup-2-posx",
+			"source_path": "fixture.step", "source_fingerprint": model.SourceHash, "role": 1,
+			"translation": map[string]float64{"x": 12, "y": -20, "z": 3},
+		}},
+	}
+	orphanedBytes, err := json.Marshal(orphaned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := wait(call("POST", projectURL, docRequest(orphanedBytes, nil), 202), "done")
+	replanned := wait(call("POST", projectURL+"/holes", docRequest(readProject(recovered), nil), 202), "done")
+	var recoveredDoc struct {
+		Job struct {
+			Setups []struct {
+				ID           string
+				Face         int
+				WorkOffset   int `json:"work_offset"`
+				Confirmation struct{ Confirmed bool }
+			}
+			CollisionScene struct {
+				Models []struct {
+					SetupID     string `json:"setup_id"`
+					Translation struct{ X, Y, Z float64 }
+				}
+			} `json:"collision_scene"`
+		}
+	}
+	for _, version := range []jobs.Job{recovered, replanned} {
+		if e := json.Unmarshal(readProject(version), &recoveredDoc); e != nil {
+			t.Fatal(e)
+		}
+		restoredSetup := false
+		for _, setup := range recoveredDoc.Job.Setups {
+			if setup.ID == "setup-2-posx" {
+				restoredSetup = setup.Face == 1 && setup.WorkOffset == 2 && !setup.Confirmation.Confirmed
+				break
+			}
+		}
+		models := recoveredDoc.Job.CollisionScene.Models
+		if !restoredSetup || len(models) != 1 || models[0].SetupID != "setup-2-posx" ||
+			models[0].Translation.X != 12 || models[0].Translation.Y != -20 || models[0].Translation.Z != 3 {
+			t.Fatalf("fixture setup or placement lost while %s: %+v", version.Action, recoveredDoc)
+		}
+	}
 	simulated := wait(call("POST", projectURL+"/simulate", docRequest(project, nil), 202), "done")
 	var stock struct {
 		Volume     float64
@@ -398,6 +558,88 @@ func TestNativeCAMWorkflow(t *testing.T) {
 		rebuilt := wait(call("POST", projectURL+"/rebuild", docRequest(readProject(j), map[string]any{"operation": ops[0].ID}), 202), "done")
 		if len(call("GET", "/api/jobs/"+rebuilt.ID+"/files/path.json", nil, 200)) < 10 {
 			t.Fatal("empty planned toolpath")
+		}
+		if feature.Kind == "profile" {
+			var profileDoc map[string]any
+			if e := json.Unmarshal(readProject(rebuilt), &profileDoc); e != nil {
+				t.Fatal(e)
+			}
+			profileJob := profileDoc["job"].(map[string]any)
+			for _, field := range []string{"hole_operations", "pocket_operations", "surface_finishing_operations"} {
+				for _, op := range profileJob[field].([]any) {
+					op.(map[string]any)["enabled"] = false
+				}
+			}
+			profileOp := profileJob["profile_operations"].([]any)[0].(map[string]any)
+			profileSetupID := profileOp["setup_id"].(string)
+			var profileSetup map[string]any
+			for _, entry := range profileJob["setups"].([]any) {
+				setup := entry.(map[string]any)
+				if setup["id"] == profileSetupID {
+					profileSetup = setup
+					break
+				}
+			}
+			if profileSetup == nil {
+				t.Fatal("missing profile fixture test setup")
+			}
+			translation := map[string]float64{"x": 500, "y": 500, "z": 0}
+			profileJob["collision_scene"] = map[string]any{"models": []any{map[string]any{
+				"instance_id": "profile-fixture", "setup_id": profileSetupID,
+				"source_path": "profile-clamp.step", "source_fingerprint": model.SourceHash,
+				"role": 1, "translation": translation,
+				"rotation_deg": map[string]float64{"x": 0, "y": 0, "z": 0},
+			}}}
+			profileDocument := func() []byte {
+				t.Helper()
+				data, e := json.Marshal(profileDoc)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return data
+			}
+			confirmProfile := func(document []byte) []byte {
+				return readProject(wait(call("POST", projectURL+"/setups",
+					docRequest(document, map[string]any{"confirmedSetups": []string{profileSetupID}}), 202), "done"))
+			}
+			clear := checkFixtures(profileDocument())
+			if len(clear) != 1 || clear[0].Kind != "profile" || clear[0].Operation != ops[0].ID || clear[0].Status != "clear" {
+				t.Fatalf("distant fixture did not clear the profile: %+v", clear)
+			}
+			clearDoc := confirmProfile(profileDocument())
+			export := wait(call("POST", projectURL+"/export", docRequest(clearDoc, nil), 202), "done")
+			call("GET", "/api/jobs/"+export.ID+"/files/programs.zip", nil, 200)
+
+			var profilePath [][][]float64
+			if e := json.Unmarshal(call("GET", "/api/jobs/"+rebuilt.ID+"/files/path.json", nil, 200), &profilePath); e != nil || len(profilePath) == 0 {
+				t.Fatalf("missing profile path: %v", e)
+			}
+			// Move a solid area of the sample fixture onto the first profile move.
+			origin := profileSetup["origin"].(map[string]any)
+			for axisIndex, axisName := range []string{"x", "y", "z"} {
+				axis := profileSetup[axisName+"_axis"].(map[string]any)
+				local := 0.0
+				for i, coordinate := range []string{"x", "y", "z"} {
+					local += (profilePath[0][0][i] - origin[coordinate].(float64)) * axis[coordinate].(float64)
+				}
+				translation[axisName] = local - []float64{40, 15, 5}[axisIndex]
+			}
+			blocked := checkFixtures(profileDocument())
+			if len(blocked) != 1 || blocked[0].Status != "failed" ||
+				!strings.Contains(blocked[0].Message, "collides:") || !strings.Contains(blocked[0].Message, "profile-fixture") {
+				t.Fatalf("intersecting fixture did not block the profile: %+v", blocked)
+			}
+			collisionDoc := confirmProfile(profileDocument())
+			for _, action := range []string{"export", "rebuild"} {
+				input := map[string]any{}
+				if action == "rebuild" {
+					input["operation"] = ops[0].ID
+				}
+				task := wait(call("POST", projectURL+"/"+action, docRequest(collisionDoc, input), 202), "failed")
+				if !strings.Contains(task.Error, "profile-fixture") {
+					t.Fatalf("%s did not report the profile collision: %s", action, task.Error)
+				}
+			}
 		}
 		plannedKinds[feature.Kind] = true
 	}

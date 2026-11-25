@@ -22,6 +22,8 @@ import (
 )
 
 type Request struct {
+	FixtureFiles map[string]string `json:"fixtureFiles,omitempty"`
+
 	CacheFaceBounds bool            `json:"cacheFaceBounds,omitempty"`
 	Quality         *int            `json:"quality,omitempty"`
 	AutoTool        bool            `json:"autoTool,omitempty"`
@@ -227,6 +229,13 @@ func (m *Manager) Submit(owner, modelID string, req Request, upload io.Reader) (
 			return Job{}, err
 		}
 	}
+	if len(req.Document) > 0 && (req.Action == "fixture-audit" || req.Action == "export" || req.Action == "rebuild") {
+		fixtureFiles, e := m.fixtureFiles(owner, req.Document)
+		if e != nil {
+			return Job{}, e
+		}
+		req.FixtureFiles = fixtureFiles
+	}
 	if req.AppendID != "" {
 		source, e := m.Load(owner, req.AppendID)
 		if e != nil || source.Action != "generate" || source.ModelID != modelID {
@@ -289,6 +298,42 @@ func (m *Manager) Submit(owner, modelID string, req Request, upload io.Reader) (
 	submitted = true
 	go m.run(ctx, dir, j)
 	return j, nil
+}
+
+func (m *Manager) fixtureFiles(owner string, document json.RawMessage) (map[string]string, error) {
+	var project struct {
+		Job struct {
+			CollisionScene struct {
+				Models []struct {
+					Hash    string `json:"source_fingerprint"`
+					SetupID string `json:"setup_id"`
+				}
+			} `json:"collision_scene"`
+		}
+	}
+	if err := json.Unmarshal(document, &project); err != nil {
+		// The worker reports malformed project documents.
+		return nil, nil
+	}
+	paths := map[string]string{}
+	for _, model := range project.Job.CollisionScene.Models {
+		if model.SetupID != "" && len(model.Hash) == sha256.Size*2 {
+			paths[model.Hash] = ""
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	assets, err := m.List(owner)
+	if err != nil {
+		return nil, err
+	}
+	for _, asset := range assets {
+		if path, wanted := paths[asset.SourceHash]; wanted && path == "" && asset.Action == "analyze" {
+			paths[asset.SourceHash] = filepath.Join(m.dir(owner, asset.ID), "model.step")
+		}
+	}
+	return paths, nil
 }
 
 func (m *Manager) run(ctx context.Context, dir string, j Job) {

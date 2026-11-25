@@ -207,6 +207,8 @@ void discardUnreferencedResources(MachiningJobDefinition& definition)
     for (const auto& operation : definition.pocketOperations) retain(operation);
     for (const auto& operation : definition.profileOperations) retain(operation);
     for (const auto& operation : definition.finishingOperations) retain(operation);
+    for (const auto& fixture : definition.collisionScene.models)
+        setups.insert(fixture.setupId);
     std::erase_if(definition.setups, [&](const SetupDefinition& setup) {
         return !setups.contains(setup.id);
     });

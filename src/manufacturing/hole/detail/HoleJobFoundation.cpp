@@ -184,8 +184,7 @@ std::string ensureSetup(
     return id;
 }
 
-// 丢弃旧孔资源：清空孔工序，并剔除未被槽腔工序引用的 Setup/刀具控制器；
-// 保证整段孔捕获替换后 Job 定义不残留孤立资源。
+// 清空旧孔工序，保留其他工序与夹具仍引用的资源。
 void discardOldHoleResources(
     MachiningJobDefinition& definition)
 {
@@ -205,6 +204,8 @@ void discardOldHoleResources(
         retainedSetups.insert(operation.setupId);
         retainedControllers.insert(operation.toolControllerId);
     }
+    for (const auto& fixture : definition.collisionScene.models)
+        retainedSetups.insert(fixture.setupId);
     definition.holeOperations.clear();
     std::erase_if(
         definition.setups,
