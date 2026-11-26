@@ -240,6 +240,12 @@ bool profileExecutorPublishesMaterialCheckpoint()
     definition.inputFingerprint = "profile-cut-v1";
     definition.state = manufacturing::JobOperationState::Generated;
     job.definition().profileOperations.push_back(definition);
+    auto sideDefinition = definition;
+    sideDefinition.id = "profile-side";
+    sideDefinition.setupId = "setup-x";
+    sideDefinition.sequence = 1;
+    sideDefinition.inputFingerprint = "profile-side-v1";
+    job.definition().profileOperations.push_back(sideDefinition);
 
     oap::toolpath::ProfileToolpathBatch batch;
     batch.effectiveParams.tool.diameter = 2.0;
@@ -255,7 +261,21 @@ bool profileExecutorPublishesMaterialCheckpoint()
     operation.contour.moves.push_back(cut);
     operation.contour.primitives.push_back(
         oap::toolpath::makeLinearPrimitive(cut));
+    cut.from = cut.to;
+    cut.to = gp_Pnt(18.0, 18.0, 4.0);
+    operation.contour.moves.push_back(cut);
+    operation.contour.primitives.push_back(
+        oap::toolpath::makeLinearPrimitive(cut));
     batch.operations.push_back(std::move(operation));
+    oap::toolpath::ProfileToolpathOperation side;
+    side.operationId = sideDefinition.id;
+    side.outwardToolAxis = gp_Vec(1.0, 0.0, 0.0);
+    side.contour.ok = true;
+    cut.from = gp_Pnt(14.0, 4.0, 2.0);
+    cut.to = gp_Pnt(14.0, 16.0, 2.0);
+    side.contour.moves.push_back(cut);
+    side.contour.primitives.push_back(oap::toolpath::makeLinearPrimitive(cut));
+    batch.operations.push_back(std::move(side));
     job.setProfileResult(std::move(batch), "profile-runtime-v1");
 
     ipw::IpwExecutionOptions options;
@@ -268,25 +288,47 @@ bool profileExecutorPublishesMaterialCheckpoint()
     options.includedOperationIds = {definition.id};
     const TopoDS_Shape stock =
         BRepPrimAPI_MakeBox(20.0, 20.0, 10.0).Shape();
+    options.pocket.maxSweepSegments = 1;
+    const auto limited = ipw::IpwExecutor().execute(
+        job, stock, "profile-stock-v1", ipw::kHybridIpwEngineId, options);
+    if (!expect(!limited.complete() &&
+                    limited.message.find("profile-cut: multi-dexel cutting move budget exceeded") !=
+                        std::string::npos,
+                "profile IPW should honor an explicit fixed sweep budget"))
+        return false;
+    options.budgetProfileByToolpath = true;
     const auto result = ipw::IpwExecutor().execute(
         job, stock, "profile-stock-v1",
         ipw::kHybridIpwEngineId, options);
     if (!expect(result.complete() && result.executedNodeCount == 1 &&
                     result.finalCheckpoint &&
                     result.finalCheckpoint->dexelStock &&
+                    result.finalCheckpoint->operationResult &&
+                    result.finalCheckpoint->operationResult->sweepSegmentCount == 2 &&
                     result.finalCheckpoint->dexelStock->volume() < 4000.0,
                 "profile IPW should publish a material-removal checkpoint")) {
         std::cerr << "profile IPW error=" << result.message << '\n';
         return false;
     }
     const auto& nodes = job.ipwSession().nodes();
-    return expect(nodes.size() == 1 &&
+    if (!expect(nodes.size() == 1 &&
                       nodes.front().operation.kind ==
                           ipw::IpwOperationKind::Profile &&
                       nodes.front().artifact &&
                       nodes.front().artifact->backendId ==
                           "tiled-multi-dexel-profile-v1-semantic-primitives",
-                  "profile IPW should retain distinct operation and backend semantics");
+                  "profile IPW should retain distinct operation and backend semantics"))
+        return false;
+
+    options.useOrientedProfileDexel = true;
+    options.includedOperationIds.push_back(sideDefinition.id);
+    const auto both = ipw::IpwExecutor().execute(
+        job, stock, "profile-stock-v1", ipw::kHybridIpwEngineId, options);
+    return expect(both.complete() && both.finalCheckpoint &&
+                      both.finalCheckpoint->operationId == sideDefinition.id &&
+                      both.finalCheckpoint->dexelStock->axisAligned(gp_Vec(0.0, 0.0, 1.0)) &&
+                      both.finalCheckpoint->volume < result.finalCheckpoint->volume,
+                  "side profile should remove material on the original stock grid");
 }
 
 oap::toolpath::HoleMachiningOperation runtimeDrill(

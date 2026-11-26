@@ -37,7 +37,13 @@ struct IpwExecutionOptions {
     std::vector<std::string> includedOperationIds;
     // Admit the generated engraving path within the native sweep's hard limit.
     bool budgetEngravingByToolpath = false;
+    bool budgetProfileByToolpath = false;
+    // Sweep profiles from other setups directly on the parent material grid.
+    bool useOrientedProfileDexel = false;
 };
+
+toolpath::StockSimulationOptions toolpathSweepOptions(
+    toolpath::StockSimulationOptions options, std::size_t moveCount);
 
 toolpath::StockSimulationOptions engravingSweepOptions(
     toolpath::StockSimulationOptions options, std::size_t moveCount);

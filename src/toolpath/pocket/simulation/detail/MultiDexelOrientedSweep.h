@@ -17,23 +17,6 @@ OrientedSweepProfile buildOrientedSweepProfile(
     double requestedRadialError,
     int maximumFacetCount);
 
-bool clipSweepParameterPolygon(
-    std::vector<SweepParameterPoint>& polygon,
-    double coefficientW,
-    double coefficientT,
-    double maximum,
-    double numericTolerance);
-
-std::optional<DexelInterval> orientedSweepIntersection(
-    const OrientedRasterMove& move,
-    const LocalPoint& axis,
-    const OrientedSweepProfile& profile,
-    const DexelToolProfileBand& band,
-    double cellU,
-    double cellV,
-    const DexelInterval& material,
-    double numericTolerance);
-
 int subtractOrientedMovesFromTile(
     const MultiDexelStock::Impl& grid,
     MultiDexelStock::Impl::Tile& tile,

@@ -222,7 +222,7 @@ bool prepareMoves(
     }
 
     const int segmentBudget = std::clamp(
-        options.maxSweepSegments, 1, 5000000);
+        options.maxSweepSegments, 1, kMaxDexelSweepSegments);
     const double radius = 0.5 * cutterDiameter;
     std::vector<std::pair<int, double>> planarLayers;
     moves.reserve(std::min(
@@ -360,7 +360,7 @@ bool prepareOrientedMoves(
         axis.Dot(grid.wAxis)};
 
     const int segmentBudget = std::clamp(
-        options.maxSweepSegments, 1, 5000000);
+        options.maxSweepSegments, 1, kMaxDexelSweepSegments);
     const double radius = 0.5 * cutterDiameter;
     const double radialU = radius * std::sqrt(
         std::max(0.0, 1.0 -

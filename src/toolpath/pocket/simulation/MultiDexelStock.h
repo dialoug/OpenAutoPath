@@ -28,6 +28,8 @@
 
 namespace oap::toolpath {
 
+inline constexpr int kMaxDexelSweepSegments = 5'000'000;
+
 class MultiDexelStock;
 class StockTargetCache;
 struct PocketToolpathOperation;

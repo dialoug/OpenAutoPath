@@ -67,17 +67,31 @@ OrientedSweepProfile buildOrientedSweepProfile(
     return result;
 }
 
+namespace {
+struct SweepClipBuffers {
+    std::vector<SweepParameterPoint> polygon;
+    std::vector<SweepParameterPoint> clipped;
+};
+
 bool clipSweepParameterPolygon(
-    std::vector<SweepParameterPoint>& polygon,
+    SweepClipBuffers& buffers,
+    const DexelInterval& material,
     double coefficientW,
     double coefficientT,
     double maximum,
     double numericTolerance)
 {
-    if (polygon.empty())
+    // Every intermediate polygon lies in [material.lower, material.upper] x [0, 1].
+    // A linear constraint takes its extrema at the corners of that rectangle.
+    const double lowerW = coefficientW >= 0 ? material.lower : material.upper;
+    const double upperW = coefficientW >= 0 ? material.upper : material.lower;
+    if (coefficientW * lowerW + std::min(0.0, coefficientT) - maximum > numericTolerance)
         return false;
-    std::vector<SweepParameterPoint> clipped;
-    clipped.reserve(polygon.size() + 1u);
+    if (coefficientW * upperW + std::max(0.0, coefficientT) - maximum <= numericTolerance)
+        return true;
+    auto& polygon = buffers.polygon;
+    auto& clipped = buffers.clipped;
+    clipped.clear();
     auto signedDistance = [&](const SweepParameterPoint& point) {
         return coefficientW * point.w +
                coefficientT * point.t - maximum;
@@ -109,11 +123,12 @@ bool clipSweepParameterPolygon(
         previousDistance = currentDistance;
         previousInside = currentInside;
     }
-    polygon = std::move(clipped);
+    polygon.swap(clipped);
     return !polygon.empty();
 }
 
 std::optional<DexelInterval> orientedSweepIntersection(
+    SweepClipBuffers& buffers,
     const OrientedRasterMove& move,
     const LocalPoint& axis,
     const OrientedSweepProfile& profile,
@@ -123,7 +138,8 @@ std::optional<DexelInterval> orientedSweepIntersection(
     const DexelInterval& material,
     double numericTolerance)
 {
-    std::vector<SweepParameterPoint> polygon{
+    auto& polygon = buffers.polygon;
+    polygon = {
         {material.lower, 0.0},
         {material.upper, 0.0},
         {material.upper, 1.0},
@@ -136,11 +152,11 @@ std::optional<DexelInterval> orientedSweepIntersection(
         axis.v * (cellV - move.from.v) -
         axis.w * move.from.w;
     if (!clipSweepParameterPolygon(
-            polygon, axis.w, -axisTravel,
+            buffers, material, axis.w, -axisTravel,
             band.upper - axialFixed,
             numericTolerance) ||
         !clipSweepParameterPolygon(
-            polygon, -axis.w, axisTravel,
+            buffers, material, -axis.w, axisTravel,
             -band.lower + axialFixed,
             numericTolerance)) {
         return std::nullopt;
@@ -157,7 +173,7 @@ std::optional<DexelInterval> orientedSweepIntersection(
             normal.v * (cellV - move.from.v) -
             normal.w * move.from.w;
         if (!clipSweepParameterPolygon(
-                polygon,
+                buffers, material,
                 normal.w,
                 -normalTravel,
                 apothem - radialFixed,
@@ -180,6 +196,7 @@ std::optional<DexelInterval> orientedSweepIntersection(
     }
     return DexelInterval{lower, upper};
 }
+} // namespace
 
 int subtractOrientedMovesFromTile(
     const MultiDexelStock::Impl& grid,
@@ -194,6 +211,7 @@ int subtractOrientedMovesFromTile(
 {
     std::vector<CellRemovalAccumulator> removals(
         tile.cells.size());
+    SweepClipBuffers buffers;
     std::size_t processedMoveCount = 0u;
     for (const int moveIndex : moveIndices) {
         if ((processedMoveCount++ & 15u) == 0u &&
@@ -227,7 +245,7 @@ int subtractOrientedMovesFromTile(
                          toolProfile.bands) {
                         const auto removal =
                             orientedSweepIntersection(
-                                move, operationAxis,
+                                buffers, move, operationAxis,
                                 sweepProfile, band,
                                 u, v, material,
                                 numericTolerance);

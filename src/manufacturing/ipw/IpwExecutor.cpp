@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -127,6 +126,10 @@ std::string effectiveEngineFingerprint(
     input << '|';
     if (options.budgetEngravingByToolpath)
         input << "engraving-toolpath-budget|";
+    if (options.budgetProfileByToolpath)
+        input << "profile-toolpath-budget|";
+    if (options.useOrientedProfileDexel)
+        input << "oriented-profile-dexel|";
     return hashText(input.str());
 }
 
@@ -509,27 +512,47 @@ rasterizeTransitionResult(
 
 // 槽腔 Dexel 直算:沿当前网格刀轴顺序应用槽腔工序,不经过 BRep;
 // 同轴后续节点只消费 Multi-Dexel 真值。
-toolpath::FixedAxisToolpathView executionView(
-    const toolpath::PocketToolpathOperation& operation)
-{
-    return {operation.operationId, operation.outwardToolAxis,
-            operation.clearing.moves};
-}
-
-toolpath::FixedAxisToolpathView executionView(
-    const toolpath::ProfileToolpathOperation& operation)
-{
-    return toolpath::profileSimulationView(operation);
-}
-
-template <typename Operation>
 toolpath::MultiDexelApplyResult applyExecutionOperation(
-    const toolpath::MultiDexelStock& stock, const Operation& operation,
+    const toolpath::MultiDexelStock& stock,
+    const toolpath::PocketToolpathOperation& operation,
     const toolpath::ToolpathParams& params, int sequence,
     const toolpath::StockSimulationOptions& options,
     std::function<bool()> cancelled)
 {
-    return stock.applyFixedAxis(executionView(operation),
+    const toolpath::FixedAxisToolpathView view{
+        operation.operationId, operation.outwardToolAxis, operation.clearing.moves};
+    return stock.applyFixedAxis(view,
+        toolpath::bindPocketToolParameters(params, operation.tool),
+        sequence, options, std::move(cancelled));
+}
+
+toolpath::MultiDexelApplyResult applyMillingCutter(
+    const toolpath::MultiDexelStock& stock,
+    const toolpath::FixedAxisToolpathView& view,
+    const toolpath::ToolpathParams& params, int sequence,
+    const toolpath::StockSimulationOptions& options,
+    std::function<bool()> cancelled)
+{
+    toolpath::DexelToolProfileDefinition profile;
+    profile.diameter = params.tool.diameter;
+    profile.cornerRadius = params.tool.cornerRadius;
+    profile.cuttingLength = params.tool.cuttingEdgeLength;
+    // Retain the actual rounded cutting edge. A non-Z setup sweeps against the
+    // existing parent grid; it does not rebuild stock or impersonate a pocket.
+    if (stock.axisAligned(view.outwardToolAxis))
+        return stock.applyAxialToolpath(view, params, profile, sequence,
+            options, std::move(cancelled));
+    return stock.applyOrientedToolpath(view, params, profile, sequence,
+        options, std::move(cancelled));
+}
+
+toolpath::MultiDexelApplyResult applyExecutionOperation(
+    const toolpath::MultiDexelStock& stock,
+    const toolpath::ProfileToolpathOperation& operation,
+    const toolpath::ToolpathParams& params, int sequence,
+    const toolpath::StockSimulationOptions& options, std::function<bool()> cancelled)
+{
+    return applyMillingCutter(stock, toolpath::profileSimulationView(operation),
         toolpath::bindPocketToolParameters(params, operation.tool),
         sequence, options, std::move(cancelled));
 }
@@ -538,25 +561,12 @@ toolpath::MultiDexelApplyResult applyExecutionOperation(
     const toolpath::MultiDexelStock& stock,
     const toolpath::SurfaceFinishingOperation& operation,
     const toolpath::ToolpathParams&, int sequence,
-    const toolpath::StockSimulationOptions& options,
-    std::function<bool()> cancelled)
+    const toolpath::StockSimulationOptions& options, std::function<bool()> cancelled)
 {
-    const auto params = toolpath::bindPocketToolParameters(
-        operation.result.toolpathParams(), operation.tool);
-    const gp_Vec axis(operation.workFrame.Direction());
-    const toolpath::FixedAxisToolpathView view{
-        operation.operationId, axis, operation.result.moves};
-    toolpath::DexelToolProfileDefinition profile;
-    profile.diameter = params.tool.diameter;
-    profile.cornerRadius = params.tool.cornerRadius;
-    profile.cuttingLength = params.tool.cuttingEdgeLength;
-    // Retain the actual rounded cutting edge. A non-Z setup sweeps against the
-    // existing parent grid; it does not rebuild stock or impersonate a pocket.
-    if (stock.axisAligned(axis))
-        return stock.applyAxialToolpath(view, params, profile, sequence,
-            options, std::move(cancelled));
-    return stock.applyOrientedToolpath(view, params, profile, sequence,
-        options, std::move(cancelled));
+    return applyMillingCutter(stock,
+        {operation.operationId, gp_Vec(operation.workFrame.Direction()), operation.result.moves},
+        toolpath::bindPocketToolParameters(operation.result.toolpathParams(), operation.tool),
+        sequence, options, std::move(cancelled));
 }
 
 template <typename Operation>
@@ -800,16 +810,22 @@ NodeSimulation simulateNode(
         }
         const gp_Vec axis = normalizedOrDefault(
             profileOperations.front().outwardToolAxis);
+        auto profileOptions = options;
+        if (options.budgetProfileByToolpath) {
+            for (const auto& operation : profileOperations)
+                profileOptions.pocket = toolpathSweepOptions(
+                    profileOptions.pocket, operation.contour.moves.size());
+        }
         const bool directDexel =
             options.pocket.method ==
                 toolpath::StockSimulationMethod::HeightField &&
             parent.dexelStock &&
-            parent.dexelStock->axisAligned(axis);
+            (options.useOrientedProfileDexel || parent.dexelStock->axisAligned(axis));
         if (directDexel) {
             NodeSimulation result = simulateFixedAxisDexel(
                 parent, profileOperations,
                 batch->effectiveParams,
-                options, control);
+                profileOptions, control);
             result.backend = kProfileDexelBackend;
             return result;
         }
@@ -833,7 +849,7 @@ NodeSimulation simulateNode(
             return output;
         }
         toolpath::StockSimulationOptions brepOptions =
-            options.pocket;
+            profileOptions.pocket;
         brepOptions.method =
             toolpath::StockSimulationMethod::FixedAxisLayeredBRep;
         // Only the legacy BRep fallback needs a Pocket-shaped carrier.
@@ -986,13 +1002,19 @@ std::vector<std::string> retainedStateKeys(
 
 } // namespace
 
-toolpath::StockSimulationOptions engravingSweepOptions(
+toolpath::StockSimulationOptions toolpathSweepOptions(
     toolpath::StockSimulationOptions options, std::size_t moveCount)
 {
     const auto moveBudget = static_cast<int>(
-        std::min<std::size_t>(moveCount, std::numeric_limits<int>::max()));
+        std::min<std::size_t>(moveCount, toolpath::kMaxDexelSweepSegments));
     options.maxSweepSegments = std::max(options.maxSweepSegments, moveBudget);
     return options;
+}
+
+toolpath::StockSimulationOptions engravingSweepOptions(
+    toolpath::StockSimulationOptions options, std::size_t moveCount)
+{
+    return toolpathSweepOptions(options, moveCount);
 }
 
 const char* ipwExecutionStatusName(

@@ -80,8 +80,9 @@ std::vector<Cut> operationCuts(const MachiningJob &job, const ipw::IpwNode &node
             axis = gp_Vec(hole->bottom, hole->entry);
         }
         auto options = toolpath::StockSimulationOptions{};
-        if (node.operation.kind == ipw::IpwOperationKind::SurfaceFinishing)
-            options = ipw::engravingSweepOptions(options, op.moves.size());
+        if (node.operation.kind == ipw::IpwOperationKind::Profile ||
+            node.operation.kind == ipw::IpwOperationKind::SurfaceFinishing)
+            options = ipw::toolpathSweepOptions(options, op.moves.size());
         cuts.push_back({{op.operationId, axis, op.moves}, std::move(params), profile, options});
     }
     if (cuts.empty())
