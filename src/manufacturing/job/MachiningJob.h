@@ -32,7 +32,7 @@ inline constexpr int kMinimumSupportedMachiningJobSchemaVersion = 1;
 // V12 preserves layered engraving inputs; older executables must not silently
 // regenerate a stock-removal operation as finish-only.
 // V13 persists independent pocket parameters. Earlier readers must reject these jobs.
-inline constexpr int kMachiningJobSchemaVersion = 13;
+inline constexpr int kMachiningJobSchemaVersion = 14;
 
 // 与 OCCT gp_Pnt/gp_Dir 互转的稳定 XYZ 表示，用于 JSON 持久化与指纹计算。
 struct JobVector3 {

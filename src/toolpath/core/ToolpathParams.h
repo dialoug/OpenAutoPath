@@ -63,6 +63,7 @@ enum class CutMode {
 enum class ProfileMachiningMode {
     ExternalClearing = 0,
     ContourOnly = 1,
+    StockLayerRoughing = 2,
 };
 
 // 槽/腔进入切削层的方式。斜坡角均相对局部水平面定义，角度越小，
@@ -214,6 +215,9 @@ struct ProfileParams {
     double leadOutLength = 0.0; // 沿末段切向退出长度；0=关闭
     int precision = 3;
     double arcTolerance = 0.0;
+    double floorAllowance = 0.2;
+    bool wholeSetup = true;
+    double localMargin = 3.0;
 };
 
 // 孔加工参数。小孔仍使用中心线钻削;中孔/大孔会按孔径自动切换为螺旋铣。

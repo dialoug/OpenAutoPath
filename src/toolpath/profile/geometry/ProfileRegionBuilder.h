@@ -22,6 +22,7 @@ struct ProfileRegionBuildOptions {
     double stockMarginX = 0.0;
     double stockMarginY = 0.0;
     double stockMarginZ = 0.0;
+    bool useProjectStockDepth = false;
 };
 
 // 轮廓区域构建器：从 StepIndexer 识别外轮廓源线框与区域面。

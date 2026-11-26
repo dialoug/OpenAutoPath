@@ -239,6 +239,7 @@ ToolpathParamNormalization ToolpathParamNormalizer::normalize(
     switch (params.profile.machiningMode) {
         case ProfileMachiningMode::ExternalClearing:
         case ProfileMachiningMode::ContourOnly:
+        case ProfileMachiningMode::StockLayerRoughing:
             break;
         default:
             params.profile.machiningMode =

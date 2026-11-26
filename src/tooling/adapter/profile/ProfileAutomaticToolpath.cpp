@@ -529,8 +529,8 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
         result.error = "automatic profile planning requires at least one region";
         return finish();
     }
-    if (params.profile.machiningMode !=
-        oap::toolpath::ProfileMachiningMode::ExternalClearing) {
+    if (params.profile.machiningMode != oap::toolpath::ProfileMachiningMode::ExternalClearing &&
+        params.profile.machiningMode != oap::toolpath::ProfileMachiningMode::StockLayerRoughing) {
         result.error =
             "automatic profile tool selection requires external-clearing mode";
         return finish();
@@ -601,6 +601,9 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
         candidateTools(
             library, requirements,
             assignedCount, endMillCount);
+    const bool fromStock = params.profile.machiningMode == oap::toolpath::ProfileMachiningMode::StockLayerRoughing;
+    if (fromStock)
+        std::erase_if(candidates, [](const auto& cutter) { return cutter.toolType != "end_mill" || cutter.cornerRadius != 0; });
     result.candidateToolCount = static_cast<int>(candidates.size());
     if (candidates.empty()) {
         std::ostringstream message;
@@ -907,8 +910,22 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
         }
         std::vector<EvaluationEdge> remainingFullEdges;
         remainingFullEdges.reserve(finalIndex);
+        std::size_t stockStarter = 0;
+        if (fromStock) {
+            // The largest validated cutter clears the stock. Smaller tools may only
+            // recut the area that was inaccessible to a preceding diameter.
+            for (; stockStarter <= finalIndex; ++stockStarter) {
+                if (edgeRejected(-1, stockStarter)) continue;
+                if (!ensureEvaluated({EvaluationEdge{-1, stockStarter}})) {
+                    result.cancelled = true;
+                    return finish();
+                }
+                const auto* full = cachedEvaluation(-1, stockStarter);
+                if (full && full->usable && full->summary.operationCount > 0) break;
+            }
+        }
         for (std::size_t current = 1u;
-             current <= finalIndex; ++current) {
+             !fromStock && current <= finalIndex; ++current) {
             if (!edgeRejected(-1, current))
                 remainingFullEdges.push_back({-1, current});
         }
@@ -985,6 +1002,9 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
 
         for (std::size_t current = 0u;
              current <= finalIndex; ++current) {
+            // This strategy produces one stock-removal stage and at most one
+            // rest stage. Retry a larger rest cutter if the smallest fails.
+            if (fromStock && current != stockStarter && current != finalIndex) continue;
             const CachedEvaluation* fullEvaluation =
                 cachedEvaluation(-1, current);
             const double transitionDistanceLowerBound = fullEvaluation
@@ -995,7 +1015,7 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
                 transitionDistanceLowerBound > kDistanceTolerance
                 ? 1 : 0;
             State provisional;
-            if (!edgeRejected(-1, current))
+            if ((!fromStock || current == stockStarter) && !edgeRejected(-1, current))
                 applyEvaluation(provisional, -1, current);
             std::vector<EvaluationEdge> missingRestEdges;
             missingRestEdges.reserve(current);
@@ -1084,7 +1104,7 @@ ProfileAutomaticToolpathResult ProfileAutomaticToolpath::generate(
             // Evaluation order is cost-directed, but final DP tie-breaking
             // remains the original stable diameter order.
             State deterministic;
-            if (!edgeRejected(-1, current))
+            if ((!fromStock || current == stockStarter) && !edgeRejected(-1, current))
                 applyEvaluation(deterministic, -1, current);
             for (std::size_t previous = 0u;
                  previous < current; ++previous) {

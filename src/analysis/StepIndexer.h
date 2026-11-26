@@ -94,6 +94,7 @@ public:
     // 某个 unit_id 对应的几何形状(solid 或 shell,每个 unit 一个)。若 id 未知返回
     // nullptr。供 SceneController 颜色继承——对片体同样有效。
     const TopoDS_Shape* shapeForUnit(const std::string& unitId) const;
+    std::vector<TopoDS_Shape> unitShapes() const;
 
     // Exact indexed bounds for a unit or a compound of complete indexed units.
     // Unknown/modified geometry returns nullopt, requiring a geometric fallback.

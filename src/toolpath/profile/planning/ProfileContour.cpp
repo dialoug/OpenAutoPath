@@ -1,6 +1,7 @@
 // ProfileContour 实现（oap_toolpath_profile）。
 // 分层、偏置、清料图案与行程优化，见 ProfileContour.h。
 #include "toolpath/profile/planning/ProfileContour.h"
+#include "toolpath/profile/geometry/ProfileStockEnvelope.h"
 #include "toolpath/profile/planning/detail/ProfileMotionPlanning.h"
 
 #include <algorithm>
@@ -1066,9 +1067,17 @@ ProfileContourResult ProfileContour::generate(
             std::max(1.0e-7, gridSize(params.profile.precision));
     result.finalOffset = result.toolRadius +
         std::max(0.0, params.profile.sideAllowance);
+    const bool fromStock = params.profile.machiningMode == ProfileMachiningMode::StockLayerRoughing;
+    if (fromStock && (!region.stockEnvelope || params.profile.finishPass || !params.depth.useFeatureDepth ||
+                      params.tool.cornerRadius != 0.0 || params.depth.stepDown <= 0 ||
+                      !std::isfinite(region.depth / params.depth.stepDown) ||
+                      region.depth / params.depth.stepDown > 4096)) {
+        result.failureCode = ProfileContourFailureCode::InvalidParameters;
+        result.error = "Stock profile roughing requires its protected setup grid, flat roughing tool and valid layers";
+        return finalize();
+    }
     const bool useExternalClearing =
-        params.profile.machiningMode ==
-            ProfileMachiningMode::ExternalClearing &&
+        (fromStock || params.profile.machiningMode == ProfileMachiningMode::ExternalClearing) &&
         region.stockBoundary.closed &&
         region.stockBoundary.points.size() >= 3;
     result.usedExternalClearing = useExternalClearing;
@@ -1092,8 +1101,24 @@ ProfileContourResult ProfileContour::generate(
     result.clearanceHeightOffset = region.depth +
         std::max(params.depth.safeHeight, params.depth.clearanceHeight);
 
-    const std::vector<DepthLayer> layers =
+    std::vector<DepthLayer> layers =
         buildDepthLayers(region.depth, params.depth);
+    if (fromStock) {
+        // A broad flat terrace can block every deeper level. Cut its allowance
+        // plane even when that height falls between two nominal step-downs.
+        for (const double offset : region.stockEnvelope->terraceOffsets)
+            layers.push_back({0, offset});
+        std::sort(layers.begin(), layers.end(), [](auto a, auto b) { return a.offset > b.offset; });
+        layers.erase(std::unique(layers.begin(), layers.end(), [](auto a, auto b) {
+            return std::abs(a.offset - b.offset) < kTolerance;
+        }), layers.end());
+        if (layers.size() > 4096) {
+            result.failureCode = ProfileContourFailureCode::InvalidParameters;
+            result.error = "Stock profile roughing exceeds 4096 depth layers";
+            return finalize();
+        }
+        for (std::size_t i = 0; i < layers.size(); ++i) layers[i].index = static_cast<int>(i);
+    }
     if (layers.empty()) {
         result.failureCode = ProfileContourFailureCode::InvalidParameters;
         result.error = "profile depth parameters are invalid";
@@ -1150,7 +1175,12 @@ ProfileContourResult ProfileContour::generate(
         const auto buildLayerGeometry = [&]() {
             LayerGeometry geometry;
             geometry.layerBase = PathsD{recognizedBase};
-            if (region.useMaterialSectionBoundaryAtEveryDepth) {
+            if (fromStock) {
+                geometry.layerBase.clear();
+                for (const auto& loop : region.stockEnvelope->protectedContours(
+                         layer.offset, params.profile.floorAllowance, control))
+                    geometry.layerBase.push_back(boundaryPath(loop));
+            } else if (region.useMaterialSectionBoundaryAtEveryDepth) {
                 std::string sectionError;
                 bool sectionOk = false;
                 {
@@ -1302,7 +1332,13 @@ ProfileContourResult ProfileContour::generate(
                     ToolGeometry geometry;
                     geometry.cumulativeCenters = externalCenterArea(
                         stockBase, layerBase, cutterRadius,
-                        roughingAllowance, precision, arcTolerance);
+                        roughingAllowance + (fromStock ? ProfileStockEnvelope::meshGuard : 0.0),
+                        precision, arcTolerance);
+                    if (fromStock && region.stockEnvelope->localWindow.closed) {
+                        const auto window = offsetArea({boundaryPath(region.stockEnvelope->localWindow)},
+                                                      -cutterRadius, precision, arcTolerance);
+                        geometry.cumulativeCenters = intersectArea(geometry.cumulativeCenters, window, precision);
+                    }
                     geometry.safeCenters = geometry.cumulativeCenters;
                     if (region.useMaterialSectionBoundaryAtEveryDepth) {
                         geometry.safeCenters = intersectArea(

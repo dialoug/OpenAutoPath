@@ -7,6 +7,7 @@
 #include "toolpath/pocket/geometry/PocketRegionBuilder.h"
 #include "toolpath/workflow/pocket/PocketToolpathService.h"
 #include "toolpath/profile/geometry/ProfileRegionBuilder.h"
+#include "toolpath/profile/geometry/ProfileStockEnvelope.h"
 #include "toolpath/profile/planning/ProfileContour.h"
 #include "toolpath/profile/program/ProfileProgramAdapter.h"
 #include "toolpath/profile/validation/ProfileSafetyValidator.h"
@@ -156,6 +157,62 @@ bool followsFreeCadProfileSemantics()
             neutral.metadata.at("profile_source") == "root_outer_wire" &&
             neutral.moves.size() == result.moves.size(),
         "profile adapter should preserve distinct operation semantics and moves");
+}
+
+bool roughsStockInSetupLayers()
+{
+    using namespace oap::toolpath;
+    auto params = profileParams();
+    params.profile.machiningMode = ProfileMachiningMode::StockLayerRoughing;
+    params.profile.finishPass = false;
+    params.profile.floorAllowance = 0.2;
+    params.profile.roughingAllowance = 0.2;
+    params.profile.localMargin = 3;
+    const auto stock = BRepPrimAPI_MakeBox(gp_Pnt(-8,-8,-1), gp_Pnt(50,40,10)).Shape();
+    BRep_Builder builder;
+    TopoDS_Compound part;
+    builder.MakeCompound(part);
+    builder.Add(part, BRepPrimAPI_MakeBox(gp_Pnt(-8,-8,-1), gp_Pnt(50,40,0)).Shape());
+    builder.Add(part, BRepPrimAPI_MakeBox(gp_Pnt(5,5,0), gp_Pnt(12,14,3)).Shape());
+    // Narrower than one grid cell, with a top between two cutting planes.
+    builder.Add(part, BRepPrimAPI_MakeBox(gp_Pnt(30.01,8,0), gp_Pnt(30.04,20,5.3)).Shape());
+    for (bool whole : {true, false}) {
+        auto region = rectangularProfile();
+        params.profile.wholeSetup = whole;
+        prepareProfileStockRegion(region, gp_Ax3(), part, stock, params.profile);
+        const auto path = ProfileContour().generate(region, params);
+        if (!expect(path.ok && !path.loops.empty(), "stock profile must generate cutting loops") ||
+            !expect(std::abs(path.loops.front().world.front().Z()-8.0) < 1.e-5 &&
+                    std::abs(path.loops.back().world.front().Z()-0.2) < 1.e-5,
+                    "start one step below stock top and reach the selected floor allowance"))
+            return false;
+        bool reachedOuterStock = false;
+        if (!expect(std::any_of(path.loops.begin(), path.loops.end(), [](const auto& loop) {
+                return std::abs(loop.world.front().Z() - 3.2) < 1.e-5;
+            }), "horizontal terraces must be cut to allowance between nominal levels")) return false;
+        for (const auto& move : path.moves) {
+            if (move.type != ToolpathMoveType::Cut) continue;
+            const int steps = std::max(1, static_cast<int>(std::ceil(move.from.Distance(move.to)/0.2)));
+            for (int i = 0; i <= steps; ++i) {
+                const gp_Pnt p(move.from.XYZ() + (move.to.XYZ()-move.from.XYZ())*(double(i)/steps));
+                const auto clearance = [&](double x0, double y0, double x1, double y1) {
+                    return std::hypot(std::max({x0-p.X(), 0.0, p.X()-x1}),
+                                      std::max({y0-p.Y(), 0.0, p.Y()-y1}));
+                };
+                if (p.X() < -4) reachedOuterStock = true;
+                if (!expect(whole || (p.X() >= -1.001 && p.X() <= 41.001 &&
+                                     p.Y() >= -1.001 && p.Y() <= 31.001),
+                            "the entire cutter must fit the selected work window") ||
+                    !expect(p.Z() >= 5.5 || clearance(30.01,8,30.04,20) >= 2.19,
+                            "a sub-cell rib must retain its side allowance") ||
+                    !expect(p.Z() >= 3.2 || clearance(5,5,12,14) >= 2.19,
+                            "a second island must be protected by the full tool radius"))
+                    return false;
+            }
+        }
+        if (!expect(reachedOuterStock == whole, "only setup-wide roughing covers the outer stock")) return false;
+    }
+    return true;
 }
 
 bool reversesCutDirectionOnly()
@@ -1543,7 +1600,7 @@ int main(int argc, char** argv)
 {
     if (argc == 3 && std::string_view(argv[1]) == "--profile-sample")
         return validatesExternalProfileSample(argv[2]) ? 0 : 1;
-    if (!preservesDisconnectedBosses() || !followsFreeCadProfileSemantics() || !reversesCutDirectionOnly() ||
+    if (!roughsStockInSetupLayers() || !preservesDisconnectedBosses() || !followsFreeCadProfileSemantics() || !reversesCutDirectionOnly() ||
         !linksSafeSameDepthProfilePasses() ||
         !parallelizesIndependentProfileRegions() ||
         !parallelizesIndependentDepthLayerPatterns() ||

@@ -29,6 +29,9 @@ struct ProfileJobCaptureRequest {
 // 重新构建区域和派生刀路。移动本身不进入 JSON。
 class ProfileMachiningJobService {
 public:
+    static void prepareStockRoughing(toolpath::ProfileRegion& region, const StepIndexer& index,
+        StockDefinition& stock, const gp_Ax3& setup, const toolpath::ProfileParams& params,
+        const std::string& stockPath, const toolpath::ToolpathGenerationControl* control = nullptr);
     bool capture(MachiningJob& job,
                  const ProfileJobCaptureRequest& request,
                  std::string* error = nullptr) const;
@@ -42,7 +45,8 @@ public:
         const ProfileOperationDefinition&)>;
     toolpath::ProfileToolpathBatch regenerate(
         MachiningJob& job, const StepIndexer& indexer,
-        const toolpath::ToolpathGenerationControl* control, const SimulationPathLookup& lookup) const;
+        const toolpath::ToolpathGenerationControl* control, const SimulationPathLookup& lookup,
+        const std::string& stockPath = {}) const;
 };
 
 } // namespace oap::manufacturing

@@ -54,6 +54,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 				Feature, Tool, Strategy, LibraryID, StockID string
 				AutoTool                                    bool `json:"autoTool"`
 				Step                                        float64
+				StockRoughing                               *jobs.ProfileStockRoughingOptions `json:"stockRoughing"`
 			}
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
 			dec.DisallowUnknownFields()
@@ -69,7 +70,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 				return
 			}
 			req := jobs.Request{Action: action, Quality: input.Quality, CompletedMoves: input.CompletedMoves, StockID: input.StockID, ConfirmedSetups: input.ConfirmedSetups, Document: input.Document, Operation: input.Operation, AppendID: input.AppendID,
-				Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, LibraryID: input.LibraryID, Step: input.Step}
+				Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, StockRoughing: input.StockRoughing, LibraryID: input.LibraryID, Step: input.Step}
 			job, err := manager.Submit(owner(r), r.PathValue("id"), req, nil)
 			if errors.Is(err, os.ErrNotExist) {
 				http.NotFound(w, r)

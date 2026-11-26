@@ -351,18 +351,19 @@ std::optional<ProfileRegion> ProfileRegionBuilder::buildOne(
             });
 
     const gp_Dir downDir = outward.Reversed();
-    const double depth = projectedDepth(
+    double depth = projectedDepth(
         machiningFaces, rootPlane.Location(), downDir,
         options.discretizationDeflection);
     if (!std::isfinite(depth)) {
         fail(error, "profile side-wall depth could not be measured");
         return std::nullopt;
     }
-    if (depth <= std::max(options.tolerance, Precision::Confusion())) {
+    if (!options.useProjectStockDepth && depth <= std::max(options.tolerance, Precision::Confusion())) {
         noCuttingDepth = true;
         fail(error, "profile side walls have no positive depth");
         return std::nullopt;
     }
+    depth = std::max(0.0, depth);
 
     gp_Pnt deepestOrigin = rootPlane.Location();
     deepestOrigin.Translate(gp_Vec(downDir) * depth);
@@ -388,7 +389,7 @@ std::optional<ProfileRegion> ProfileRegionBuilder::buildOne(
     if (region.boundary.signedArea < 0.0)
         OcctAreaAdapter::reverseLoop(region.boundary);
     region.protectedMaterialShape = protectedMaterialShape;
-    updateStockBoundary(region, options);
+    if (!options.useProjectStockDepth) updateStockBoundary(region, options);
     region.sectionShape = sectionShape;
     return region;
 }

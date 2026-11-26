@@ -205,8 +205,10 @@ RebuiltOperation rebuildFamily(MachiningJob &job, JobOperationKind kind, const S
         ProfileMachiningJobService::SimulationPathLookup lookup;
         if (cache && cache->enabled())
             lookup = [&](const auto& op) { return cache->load(job, op); };
-        const auto batch = ProfileMachiningJobService().regenerate(job, index, nullptr, lookup);
-        if (batch.cancelled || !batch.failures.empty() || !job.hasProfileResult() || !batch.safetyValidation.ok())
+        const auto batch = ProfileMachiningJobService().regenerate(job, index, nullptr, lookup, stockPath);
+        if (!batch.failures.empty())
+            throw std::runtime_error("外轮廓工序重建失败：" + batch.failures.front().contour.error);
+        if (batch.cancelled || !job.hasProfileResult() || !batch.safetyValidation.ok())
             throw std::runtime_error("外轮廓工序重建或验证失败");
         if (cache) cache->store(job);
         report = batch.safetyValidation;

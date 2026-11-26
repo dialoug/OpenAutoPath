@@ -5,6 +5,7 @@
 // ProfileSafetyValidator 校验消费。
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,8 @@
 #include "toolpath/pocket/geometry/OcctAreaAdapter.h"
 
 namespace oap::toolpath {
+
+struct ProfileStockEnvelope;
 
 // 应用层从自动识别结果映射而来的中立加工源。rootWireId 必须是
 // rootFaceId 的真实 outer wire；不接受开放边或人工拼接轮廓。
@@ -43,6 +46,7 @@ struct ProfileRegion {
     // 外部清料只在 stockBoundary 与逐层累计成品包络之间生成刀路。
     Loop2d stockBoundary;
     TopoDS_Shape protectedMaterialShape;
+    std::shared_ptr<const ProfileStockEnvelope> stockEnvelope;
     // 当前 Profile 来源面组的只读副本。逐层走刀边界只能由该面组决定；
     // 完整实体仍单独用于成品材料保护，避免相反装夹面的结构串入。
     TopoDS_Compound sectionShape;

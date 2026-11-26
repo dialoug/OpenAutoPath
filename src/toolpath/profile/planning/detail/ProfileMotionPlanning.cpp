@@ -211,6 +211,8 @@ bool canLinkAtCutDepth(
         return false;
     }
     const ProfileBoundaries* boundaries = linkSafetyBoundaries(destination);
+    if (region.stockEnvelope && destination.linkSafetyBoundaries)
+        boundaries = destination.linkSafetyBoundaries.get();
 
     const gp_Pnt2d planarFrom =
         OcctAreaAdapter::projectPoint(from, region.frame);

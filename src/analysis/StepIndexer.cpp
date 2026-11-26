@@ -53,6 +53,15 @@
 #include <gp_Pnt.hxx>
 
 namespace oap {
+
+std::vector<TopoDS_Shape> StepIndexer::unitShapes() const
+{
+    std::map<std::string, TopoDS_Shape> ordered(m_unitToShape.begin(), m_unitToShape.end());
+    std::vector<TopoDS_Shape> shapes;
+    shapes.reserve(ordered.size());
+    for (const auto& unit : ordered) shapes.push_back(unit.second);
+    return shapes;
+}
 namespace {
 
 // OCC AABB -> 我们的 Bbox。用 AddOptimal 计算紧致包围盒(基于真实曲面/曲线几何,

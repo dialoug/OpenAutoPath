@@ -53,6 +53,9 @@ const labels: Record<string, string> = {
   machining_mode: "加工方式",
   side_allowance: "侧壁余量 (mm)",
   roughing_allowance: "粗加工余量 (mm)",
+  floor_allowance: "底部留量 (mm)",
+  whole_setup: "合并当前装夹的全部外轮廓",
+  local_margin: "所选轮廓加工范围外扩 (mm)",
   radial_pass_count: "径向圈数",
   radial_step_over: "径向步距 (mm)",
   lead_in_length: "切入长度 (mm)",
@@ -88,7 +91,7 @@ const options: Record<string, string[]> = {
   drill_cycle_mode: ["自动", "直接钻削", "深孔啄钻", "断屑钻削"],
   drill_retract_mode: ["G98 初始平面", "G99 R 平面"],
   collision_envelope_mode: ["刀刃", "刀具装配"],
-  machining_mode: ["外部清料", "轮廓精加工"],
+  machining_mode: ["外部清料", "轮廓精加工", "从毛坯分层开粗"],
   mode: ["仅精雕", "分层开粗及精雕"],
 };
 export function MachiningParameters({
@@ -101,7 +104,7 @@ export function MachiningParameters({
   change: (values: Values) => void;
 }) {
   const fields: Field[] = Object.keys(values)
-    .filter((key) => key in labels)
+    .filter((key) => key in labels && (key !== "local_margin" || !values.whole_setup))
     .map((name) => ({ name, label: labels[name], options: options[name] }));
   return (
     <details className="setupRow">
@@ -117,10 +120,11 @@ export function MachiningParameters({
               {f.options ? (
                 <select
                   value={Number(v)}
+                  disabled={f.name === "machining_mode" && v === 2}
                   onChange={(e) => set(+e.target.value)}
                 >
                   {f.options.map((opt, i) => (
-                    <option key={opt} value={i}>
+                    <option key={opt} value={i} disabled={f.name === "machining_mode" && i === 2}>
                       {opt}
                     </option>
                   ))}
@@ -129,6 +133,7 @@ export function MachiningParameters({
                 <input
                   type="checkbox"
                   checked={v}
+                  disabled={values.machining_mode === 2 && (f.name === "finish_pass" || f.name === "whole_setup")}
                   onChange={(e) => set(e.target.checked)}
                 />
               ) : (

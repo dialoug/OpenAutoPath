@@ -211,6 +211,7 @@ oap_module_sources(oap_toolpath_pocket OAP_TOOLPATH_POCKET_SOURCES
 oap_module_sources(oap_toolpath_profile OAP_TOOLPATH_PROFILE_SOURCES
     src/toolpath/profile/geometry/ProfileRegion.h
     src/toolpath/profile/geometry/ProfileRegionBuilder.cpp
+    src/toolpath/profile/geometry/ProfileStockEnvelope.cpp
     src/toolpath/profile/geometry/ProfileRegionBuilder.h
     src/toolpath/profile/planning/ProfileContour.cpp
     src/toolpath/profile/planning/ProfileContour.h

@@ -261,7 +261,7 @@ toolpath::ClearingParams clearingFromJson(const oap::JsonValue& value)
 
 oap::JsonObject profileToJson(const toolpath::ProfileParams& value)
 {
-    return {
+    oap::JsonObject result{
         {std::string("machining_mode"), static_cast<int>(value.machiningMode)},
         {std::string("cut_mode"), static_cast<int>(value.cutMode)},
         {std::string("side_allowance"), value.sideAllowance},
@@ -274,6 +274,12 @@ oap::JsonObject profileToJson(const toolpath::ProfileParams& value)
         {std::string("precision"), value.precision},
         {std::string("arc_tolerance"), value.arcTolerance},
     };
+    if (value.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
+        result.insert("floor_allowance", value.floorAllowance);
+        result.insert("whole_setup", value.wholeSetup);
+        result.insert("local_margin", value.localMargin);
+    }
+    return result;
 }
 
 toolpath::ProfileParams profileFromJson(const oap::JsonValue& value)
@@ -283,6 +289,9 @@ toolpath::ProfileParams profileFromJson(const oap::JsonValue& value)
     result.machiningMode = static_cast<toolpath::ProfileMachiningMode>(
         object.value(std::string("machining_mode")).toInt(
             static_cast<int>(result.machiningMode)));
+    result.floorAllowance = object.value("floor_allowance").toDouble(result.floorAllowance);
+    result.wholeSetup = object.value("whole_setup").toBool(result.wholeSetup);
+    result.localMargin = object.value("local_margin").toDouble(result.localMargin);
     result.cutMode = static_cast<toolpath::CutMode>(
         object.value(std::string("cut_mode")).toInt(
             static_cast<int>(result.cutMode)));
@@ -1362,7 +1371,9 @@ std::string MachiningJobStorage::serializeDefinition(
     auto job = definitionToJson(definition);
     const bool hasPocketOverrides = std::any_of(definition.pocketOperations.begin(), definition.pocketOperations.end(),
         [](const PocketOperationDefinition& op) { return op.parameters.has_value(); });
-    const int fileVersion = hasPocketOverrides ? kMachiningJobSchemaVersion : 12;
+    const bool stockRoughing = definition.profileParameters.profile.machiningMode ==
+        toolpath::ProfileMachiningMode::StockLayerRoughing;
+    const int fileVersion = stockRoughing ? 14 : (hasPocketOverrides ? 13 : 12);
     job.insert(std::string("schema_version"), fileVersion);
     const oap::JsonObject root{
         {std::string("format"), kFormatId},
@@ -1386,6 +1397,14 @@ bool MachiningJobStorage::deserializeDefinition(
         root.value(std::string("job")).toObject();
     const int sourceVersion =
         root.value(std::string("schema_version")).toInt();
+    const auto profile = jobObject.value("profile_parameters").toObject().value("profile").toObject();
+    if (profile.value("machining_mode").toInt() == static_cast<int>(toolpath::ProfileMachiningMode::StockLayerRoughing) &&
+        (sourceVersion < 14 || !profile.value("whole_setup").isBool() ||
+         !profile.value("floor_allowance").isDouble() || !profile.value("local_margin").isDouble() ||
+         profile.value("floor_allowance").toDouble() < 0 || profile.value("local_margin").toDouble() < 0)) {
+        if (error) *error = "Invalid V14 stock profile roughing parameters";
+        return false;
+    }
     const std::string manualError = retiredManualInputError(jobObject);
     if (!manualError.empty()) {
         if (error) *error = manualError;

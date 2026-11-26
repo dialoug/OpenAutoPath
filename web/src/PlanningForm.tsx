@@ -20,6 +20,12 @@ export type PlanOptions = {
   step: number;
   strategy: string;
   autoTool?: boolean;
+  stockRoughing?: {
+    wholeSetup: boolean;
+    sideAllowance: number;
+    floorAllowance: number;
+    localMargin: number;
+  };
 };
 const names = { pocket: "槽腔", profile: "外轮廓", engrave: "雕刻装夹" };
 const patterns = {
@@ -31,6 +37,7 @@ const patterns = {
   ],
   profile: [
     ["external", "外部清料"],
+    ["stock-rough", "从毛坯分层开粗"],
     ["contour", "轮廓精加工"],
   ],
   engrave: [
@@ -142,6 +149,11 @@ export function PlanningControls({
   const [strategy, setStrategy] = useState("");
   const [tool, setTool] = useState("");
   const [step, setStep] = useState(1);
+  const [wholeSetup, setWholeSetup] = useState(true);
+  const [sideAllowance, setSideAllowance] = useState(0.2);
+  const [floorAllowance, setFloorAllowance] = useState(0.2);
+  const [localMargin, setLocalMargin] = useState(3);
+  const stockRoughing = feature.kind === "profile" && strategy === "stock-rough";
   const canAuto =
     feature.kind === "pocket" ||
     (feature.kind === "profile" && strategy !== "contour");
@@ -153,7 +165,11 @@ export function PlanningControls({
         加工策略
         <select
           value={strategy || patterns[feature.kind][0][0]}
-          onChange={(e) => setStrategy(e.target.value)}
+          onChange={(e) => {
+            setStrategy(e.target.value);
+            if (e.target.value === "stock-rough" && cutters.find((c) => c.id === tool)?.type !== "end_mill")
+              setTool("");
+          }}
         >
           {patterns[feature.kind].map(([v, l]) => (
             <option value={v} key={v}>
@@ -162,7 +178,28 @@ export function PlanningControls({
           ))}
         </select>
       </label>
-      {feature.kind !== "engrave" && !feature.id.startsWith("manual-") && (
+      {stockRoughing && (
+        <>
+          <label>
+            <input type="checkbox" checked={wholeSetup} onChange={(e) => setWholeSetup(e.target.checked)} /> 合并当前装夹的全部外轮廓
+          </label>
+          <label>
+            侧壁留量 (mm)
+            <input type="number" min="0" step="any" value={sideAllowance} onChange={(e) => setSideAllowance(+e.target.value)} />
+          </label>
+          <label>
+            底部留量 (mm)
+            <input type="number" min="0" step="any" value={floorAllowance} onChange={(e) => setFloorAllowance(+e.target.value)} />
+          </label>
+          {!wholeSetup && (
+            <label>
+              所选轮廓加工范围外扩 (mm)
+              <input type="number" min="0" step="any" value={localMargin} onChange={(e) => setLocalMargin(+e.target.value)} />
+            </label>
+          )}
+        </>
+      )}
+      {!stockRoughing && feature.kind !== "engrave" && !feature.id.startsWith("manual-") && (
         <label>
           <input
             type="checkbox"
@@ -185,7 +222,7 @@ export function PlanningControls({
       {!automatic && (
         <MillingToolPicker
           label="规划刀具"
-          cutters={cutters}
+          cutters={stockRoughing ? cutters.filter((c) => c.type === "end_mill") : cutters}
           value={tool}
           select={setTool}
         />
@@ -202,18 +239,19 @@ export function PlanningControls({
       </label>
       <button
         className="primary"
-        disabled={(!automatic && !tool) || step <= 0}
+        disabled={(!automatic && !tool) || step <= 0 || (stockRoughing && (sideAllowance < 0 || floorAllowance < 0 || (!wholeSetup && localMargin < 0)))}
         onClick={() =>
           plan({
-            feature: all ? feature.kind + "-all" : feature.id,
+            feature: all && !stockRoughing ? feature.kind + "-all" : feature.id,
             tool: automatic ? "" : tool,
             autoTool: automatic,
             step,
             strategy: strategy || patterns[feature.kind][0][0],
+            ...(stockRoughing && {stockRoughing: {wholeSetup, sideAllowance, floorAllowance, localMargin}}),
           })
         }
       >
-        {all
+        {stockRoughing ? "更新项目的外轮廓开粗工序" : all
           ? "更新全部" + names[feature.kind] + "工序"
           : feature.kind === "engrave"
             ? feature.id === "engrave-all"

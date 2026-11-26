@@ -21,8 +21,16 @@ import (
 	"time"
 )
 
+type ProfileStockRoughingOptions struct {
+	WholeSetup     *bool    `json:"wholeSetup,omitempty"`
+	SideAllowance  *float64 `json:"sideAllowance,omitempty"`
+	FloorAllowance *float64 `json:"floorAllowance,omitempty"`
+	LocalMargin    *float64 `json:"localMargin,omitempty"`
+}
+
 type Request struct {
-	FixtureFiles map[string]string `json:"fixtureFiles,omitempty"`
+	StockRoughing *ProfileStockRoughingOptions `json:"stockRoughing,omitempty"`
+	FixtureFiles  map[string]string            `json:"fixtureFiles,omitempty"`
 
 	CacheFaceBounds bool            `json:"cacheFaceBounds,omitempty"`
 	CacheProfiles   bool            `json:"cacheProfilePaths,omitempty"`

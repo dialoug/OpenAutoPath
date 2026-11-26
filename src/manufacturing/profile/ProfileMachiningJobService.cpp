@@ -10,12 +10,17 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+#include <iomanip>
+#include <limits>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
 
 
 #include "manufacturing/job/MachiningJobStorage.h"
+#include "manufacturing/finishing/SurfaceFinishingMachiningJobService.h"
+#include "toolpath/profile/geometry/ProfileStockEnvelope.h"
+#include <BRep_Builder.hxx>
 #include "toolpath/profile/geometry/ProfileRegionBuilder.h"
 #include "toolpath/program/validation/ToolpathProgramValidator.h"
 
@@ -134,6 +139,12 @@ std::string operationFingerprint(
           << operation.restMachiningPreviousToolDiameter << '|'
           << (operation.finishPass ? 1 : 0) << '|'
           << parameterFingerprint;
+    if (definition.profileParameters.profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
+        const auto& stock = definition.stock;
+        value << '|' << static_cast<int>(stock.sourceKind) << '|' << stock.sourceFingerprint
+              << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << '|' << stock.marginX << '|' << stock.marginY << '|' << stock.marginZ;
+    }
     return sha256(value.str());
 }
 
@@ -220,7 +231,8 @@ void discardUnreferencedResources(MachiningJobDefinition& definition)
 }
 
 toolpath::ProfileToolpathBatch generateProfileOperation(
-    const ProfileOperationDefinition& definition, const StockDefinition& stock,
+    const ProfileOperationDefinition& definition, StockDefinition& stock,
+    const SetupDefinition& setup, const std::string& stockPath,
     const StepIndexer& indexer, const toolpath::ToolpathParams& operationParams,
     const toolpath::ToolpathGenerationControl* control)
 {
@@ -234,11 +246,13 @@ toolpath::ProfileToolpathBatch generateProfileOperation(
     source.rootFaceId = definition.target.rootFaceId;
     source.rootWireId = definition.target.rootWireId;
     toolpath::ProfileRegionBuildOptions buildOptions;
+    buildOptions.useProjectStockDepth = operationParams.profile.machiningMode ==
+                                       toolpath::ProfileMachiningMode::StockLayerRoughing;
     buildOptions.stockMarginX = stock.marginX;
     buildOptions.stockMarginY = stock.marginY;
     buildOptions.stockMarginZ = stock.marginZ;
     std::string buildError;
-    const std::optional<toolpath::ProfileRegion> region =
+    auto region =
         toolpath::ProfileRegionBuilder().buildOne(
             source, indexer, buildOptions, &buildError);
     if (!region) {
@@ -249,12 +263,44 @@ toolpath::ProfileToolpathBatch generateProfileOperation(
         batch.failures.push_back(std::move(failure));
         return batch;
     }
+    if (operationParams.profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
+        const gp_Ax3 frame(toPoint(setup.origin), gp_Dir(setup.zAxis.x, setup.zAxis.y, setup.zAxis.z),
+                           gp_Dir(setup.xAxis.x, setup.xAxis.y, setup.xAxis.z));
+        try {
+            ProfileMachiningJobService::prepareStockRoughing(*region, indexer, stock, frame,
+                                                            operationParams.profile, stockPath, control);
+        } catch (const std::exception& exception) {
+            toolpath::ProfileToolpathBatch batch;
+            batch.cancelled = control && control->cancelled();
+            toolpath::ProfileGenerationFailure failure;
+            failure.contour.failureCode = toolpath::ProfileContourFailureCode::InvalidRegion;
+            failure.contour.error = exception.what();
+            batch.failures.push_back(std::move(failure));
+            return batch;
+        }
+    }
     return toolpath::ProfileToolpathService(
         toolpath::defaultToolpathAlgorithmRegistry(), definition.algorithmId)
         .generate({*region}, operationParams, definition.id, control);
 }
 
 } // namespace
+
+void ProfileMachiningJobService::prepareStockRoughing(toolpath::ProfileRegion& region,
+    const StepIndexer& index, StockDefinition& stock, const gp_Ax3& setup,
+    const toolpath::ProfileParams& params, const std::string& stockPath,
+    const toolpath::ToolpathGenerationControl* control)
+{
+    const auto units = index.unitShapes();
+    BRep_Builder builder;
+    TopoDS_Compound part;
+    builder.MakeCompound(part);
+    for (const auto& unit : units) builder.Add(part, unit);
+    std::string error;
+    const auto blank = SurfaceFinishingMachiningJobService::buildPlanningStock(stock, units, &error, control, stockPath);
+    if (blank.IsNull()) throw std::runtime_error(error);
+    toolpath::prepareProfileStockRegion(region, setup, part, blank, params, control);
+}
 
 bool ProfileMachiningJobService::capture(
     MachiningJob& job,
@@ -279,6 +325,8 @@ bool ProfileMachiningJobService::capture(
     for (const auto& operation : candidate.holeOperations)
         nextSequence = std::max(nextSequence, operation.sequence + 1);
     for (const auto& operation : candidate.pocketOperations)
+        nextSequence = std::max(nextSequence, operation.sequence + 1);
+    for (const auto& operation : candidate.finishingOperations)
         nextSequence = std::max(nextSequence, operation.sequence + 1);
 
     const std::string parameterHash =
@@ -408,7 +456,7 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
 toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
     MachiningJob& job, const StepIndexer& indexer,
     const toolpath::ToolpathGenerationControl* control,
-    const SimulationPathLookup& lookup) const
+    const SimulationPathLookup& lookup, const std::string& stockPath) const
 {
     toolpath::ProfileToolpathBatch result;
     result.effectiveParams = job.definition().profileParameters;
@@ -458,7 +506,7 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
             generated.operations.push_back(std::move(*cached));
         } else {
             generated = generateProfileOperation(
-                definition, job.definition().stock, indexer, operationParams, control);
+                definition, job.definition().stock, *setup, stockPath, indexer, operationParams, control);
         }
         if (generated.cancelled) {
             result.cancelled = true;

@@ -398,7 +398,7 @@ ProfileSafetyValidationResult ProfileSafetyValidator::validate(
         if (loop.sequence >= 0 &&
             loop.sequence < static_cast<int>(materialBoundariesByLoop.size()) &&
             loop.materialBoundaries &&
-            !loop.materialBoundaries->empty()) {
+            (region.stockEnvelope || !loop.materialBoundaries->empty())) {
             materialBoundariesByLoop[static_cast<std::size_t>(loop.sequence)] =
                 loop.materialBoundaries.get();
         }

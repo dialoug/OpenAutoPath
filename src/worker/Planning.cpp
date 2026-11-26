@@ -14,6 +14,8 @@
 #include "tooling/adapter/profile/ProfileAutomaticToolpath.h"
 #include "toolpath/core/PocketToolBinding.h"
 #include "toolpath/profile/geometry/ProfileRegionBuilder.h"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace oap::worker
@@ -75,11 +77,16 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     const auto *bit = library.toolById(toolId);
     const auto *slot = library.slotForTool(toolId);
     const bool automatic = request["autoTool"].toBool();
+    const bool stockRoughing = feature.starts_with("profile-") && request["strategy"] == "stock-rough";
+    const auto stockOptions = request["stockRoughing"].toObject();
+    const bool wholeSetup = stockRoughing && stockOptions["wholeSetup"].toBool(true);
     if (automatic && (feature.starts_with("engrave-") ||
                       (feature.starts_with("profile-") && request["strategy"] == "contour")))
         throw std::runtime_error("此策略需要指定铣刀");
     if (!automatic && (!bit || !slot || !tooling::hasSupportedMillingGeometry(*bit)))
         throw std::runtime_error("请选择有有效刀位的铣刀");
+    if (stockRoughing && !automatic && bit->type != tooling::ToolType::EndMill)
+        throw std::runtime_error("毛坯分层开粗需要平底立铣刀");
     const auto tool =
         automatic ? toolpath::ToolpathToolContext{} : tooling::makeToolpathToolContext({*bit, *slot});
     const double step = request["step"].toDouble(1);
@@ -254,15 +261,22 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     }
     std::vector<toolpath::ProfileRegion> profiles;
     std::vector<ProfileTargetReference> sources;
+    const auto seed = std::find_if(trace.profileSources.begin(), trace.profileSources.end(), [&](const auto& s) {
+        return feature == featureId("profile", s.rootFaceId, s.rootWireId);
+    });
+    if (stockRoughing && seed == trace.profileSources.end())
+        throw std::runtime_error("请选择一个外轮廓来确定开粗装夹");
     for (const auto &s : trace.profileSources)
     {
         const auto id = featureId("profile", s.rootFaceId, s.rootWireId);
-        if (feature != "profile-all" && feature != id)
+        if (wholeSetup ? (s.axisLabel != seed->axisLabel || s.normalDirection != seed->normalDirection)
+                       : (feature != "profile-all" && feature != id))
             continue;
         toolpath::RootOuterWireProfileSource source{
             s.unitId,        s.axisLabel,        s.normalDirection, s.rootFaceId,      s.rootWireId,
             s.sourceFaceIds, s.machiningFaceIds, s.terminalFaceIds, s.mainOuterFaceIds};
         toolpath::ProfileRegionBuildOptions opts;
+        opts.useProjectStockDepth = stockRoughing;
         const auto &stock = job.definition().stock;
         opts.stockMarginX = stock.marginX;
         opts.stockMarginY = stock.marginY;
@@ -271,7 +285,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         auto region = toolpath::ProfileRegionBuilder().buildOne(source, index, opts, &error, noCuttingDepth);
         if (!region)
         {
-            if (noCuttingDepth && feature == "profile-all")
+            if (noCuttingDepth && (wholeSetup || feature == "profile-all"))
             {
                 profilesWithoutDepth.append(id);
                 continue;
@@ -298,6 +312,47 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         p.profile.machiningMode = request["strategy"].toString() == "contour"
                                       ? toolpath::ProfileMachiningMode::ContourOnly
                                       : toolpath::ProfileMachiningMode::ExternalClearing;
+        if (stockRoughing) {
+            p.profile.machiningMode = toolpath::ProfileMachiningMode::StockLayerRoughing;
+            p.profile.finishPass = false;
+            p.depth.useFeatureDepth = true;
+            p.depth.finishDepth = 0;
+            p.profile.wholeSetup = wholeSetup;
+            p.profile.sideAllowance = 0;
+            p.profile.roughingAllowance = stockOptions["sideAllowance"].toDouble(0.2);
+            p.profile.floorAllowance = stockOptions["floorAllowance"].toDouble(0.2);
+            p.profile.localMargin = stockOptions["localMargin"].toDouble(3.0);
+            p.profile.leadInLength = p.profile.leadOutLength = 0;
+            p.clearing.pattern = toolpath::ClearingPattern::Offset;
+            if (!std::isfinite(p.profile.roughingAllowance) || p.profile.roughingAllowance < 0)
+                throw std::runtime_error("侧壁留量必须为非负数");
+
+            const auto face = classifyMoldSetupFace(frame, gp_Vec(profiles.front().openDir));
+            const auto* setup = frames.forFace(face);
+            if (!setup || !setup->valid) throw std::runtime_error("外轮廓开粗装夹无效");
+            const auto& axes = setup->setupWorkFrame;
+            const gp_Vec normal(axes.Direction());
+            std::size_t deepest = 0;
+            const auto floor = [&](std::size_t i) {
+                return gp_Vec(axes.Location(), profiles[i].frame.Location()).Dot(normal);
+            };
+            for (std::size_t i = 0; i < profiles.size(); ++i) {
+                if (normal.Dot(gp_Vec(profiles[i].openDir)) < 1.0-1.e-6)
+                    throw std::runtime_error("选中的外轮廓没有共享同一固定刀轴");
+                if (floor(i) < floor(deepest)) deepest = i;
+            }
+            auto region = std::move(profiles[deepest]);
+            auto target = std::move(sources[deepest]);
+            ProfileMachiningJobService::prepareStockRoughing(region, index, job.definition().stock,
+                axes, p.profile, request["stockFile"].toString());
+            profiles.clear();
+            profiles.push_back(std::move(region));
+            sources.clear();
+            sources.push_back(std::move(target));
+        } else if (job.definition().profileParameters.profile.machiningMode ==
+                   toolpath::ProfileMachiningMode::StockLayerRoughing) {
+            p.profile.finishPass = true;
+        }
         tooling::ProfileAutomaticToolpathResult planned;
         if (p.profile.machiningMode == toolpath::ProfileMachiningMode::ContourOnly)
         {
