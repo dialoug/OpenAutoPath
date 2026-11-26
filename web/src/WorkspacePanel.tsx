@@ -66,6 +66,8 @@ export function WorkspacePanel({
   };
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [profilesWithoutDepth, setProfilesWithoutDepth] = useState<string[]>([]);
+  type RegionResult = { region: string; tool?: string; status?: string; coverage?: string };
+  const [regionResults, setRegionResults] = useState<RegionResult[]>([]);
   const [fixtureChecks, setFixtureChecks] = useState<FixtureCheck[] | null>(null);
   const [nc, setNC] = useState<{ job: string; programs: NcProgram[] } | null>(
     null,
@@ -101,13 +103,14 @@ export function WorkspacePanel({
     });
     const details =
       !isLib &&
-      (await json<{ holeCoverage?: Coverage; programCount?: number; profilesWithoutDepth?: string[] }>(
+      (await json<{ holeCoverage?: Coverage; programCount?: number; profilesWithoutDepth?: string[]; finishingRegions?: RegionResult[] }>(
         artifact(id, "result.json"),
         {
           signal: life.current.signal,
         },
       ));
     setCoverage((details && details.holeCoverage) || null);
+    setRegionResults((details && details.finishingRegions) || []);
     setProfilesWithoutDepth((details && details.profilesWithoutDepth) || []);
     setFixtureChecks(null);
     setNC(
@@ -339,6 +342,9 @@ export function WorkspacePanel({
               ))}
             </section>
           )}
+          {regionResults.length > 0 && visible === "operations" && (
+            <ul>{regionResults.map(r => <li key={r.region}>{r.region} · {r.status || r.tool}{r.coverage && " · " + r.coverage}</li>)}</ul>
+          )}
           {profilesWithoutDepth.length > 0 && visible === "operations" && (
             <p role="status">
               以下外轮廓的侧壁沿加工方向没有正深度，已跳过 {profilesWithoutDepth.length} 个候选：
@@ -451,6 +457,7 @@ export function WorkspacePanel({
                 )}
                 {!isLib && visible === "operations" && (
                   <PlanningForm
+                    key={library}
                     features={features}
                     faces={faces}
                     cutters={cutters}

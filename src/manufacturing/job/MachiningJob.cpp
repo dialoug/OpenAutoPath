@@ -856,8 +856,7 @@ std::vector<std::string> MachiningJob::validationErrors() const
         const auto* controller = toolControllerById(operation.toolControllerId);
         if (controller && !detail::finishingCutterMatchesTool(operation.parameters.cutterKind, controller->tool))
             errors.emplace_back("engraving cutter kind differs from its tool snapshot: " + operation.id);
-        const auto* expectedAlgorithm = operation.parameters.mode == toolpath::EngravingMachiningMode::StockRoughingAndFinishing
-            ? toolpath::kOpenCamLibStockEngravingAlgorithmId : toolpath::kOpenCamLibSurfaceFinishingAlgorithmId;
+        const auto* expectedAlgorithm = toolpath::finishingAlgorithm(operation.parameters);
         if (operation.algorithmId != expectedAlgorithm ||
             !validOperationState(operation.state) || !detail::validFinishingParameters(operation.parameters))
             errors.emplace_back("engraving operation parameters or algorithm are invalid: " + operation.id);

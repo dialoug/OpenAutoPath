@@ -21,6 +21,19 @@ import (
 	"time"
 )
 
+type RegionalFinishOptions struct {
+	CuspHeight   float64              `json:"cuspHeight"`
+	SlopeDegrees float64              `json:"slopeDegrees"`
+	Rest         bool                 `json:"rest"`
+	Tools        *RegionalFinishTools `json:"tools,omitempty"`
+}
+
+type RegionalFinishTools struct {
+	Flat string `json:"flat,omitempty"`
+	Ball string `json:"ball,omitempty"`
+	Rest string `json:"rest,omitempty"`
+}
+
 type ProfileStockRoughingOptions struct {
 	WholeSetup     *bool    `json:"wholeSetup,omitempty"`
 	SideAllowance  *float64 `json:"sideAllowance,omitempty"`
@@ -29,8 +42,9 @@ type ProfileStockRoughingOptions struct {
 }
 
 type Request struct {
-	StockRoughing *ProfileStockRoughingOptions `json:"stockRoughing,omitempty"`
-	FixtureFiles  map[string]string            `json:"fixtureFiles,omitempty"`
+	StockRoughing  *ProfileStockRoughingOptions `json:"stockRoughing,omitempty"`
+	RegionalFinish *RegionalFinishOptions       `json:"regionalFinish,omitempty"`
+	FixtureFiles   map[string]string            `json:"fixtureFiles,omitempty"`
 
 	CacheFaceBounds bool            `json:"cacheFaceBounds,omitempty"`
 	CacheProfiles   bool            `json:"cacheProfilePaths,omitempty"`

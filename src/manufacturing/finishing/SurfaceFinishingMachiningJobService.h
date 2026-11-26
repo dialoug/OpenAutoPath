@@ -18,6 +18,11 @@ struct SurfaceFinishingJobCaptureRequest {
     std::string libraryId;
 };
 
+using RestStockProvider = std::function<toolpath::RestMaterialQuery(const SurfaceFinishingOperationDefinition&)>;
+// Completed paths belong to the same planning request. A single-operation
+// rebuild can supply an empty or incomplete prefix.
+using RestStockWithPrefix = std::function<toolpath::RestMaterialQuery(
+    const SurfaceFinishingOperationDefinition&, const toolpath::SurfaceFinishingBatch*)>;
 class SurfaceFinishingMachiningJobService {
 public:
     // Reconstructs only the persistent planning stock. Simulation overrides and
@@ -38,7 +43,10 @@ public:
     toolpath::SurfaceFinishingBatch regenerate(
         MachiningJob& job, const StepIndexer& indexer,
         const toolpath::ToolpathGenerationControl* control = nullptr,
-        const std::string& resolvedStockPath = {}) const;
+        const std::string& resolvedStockPath = {}, const RestStockProvider& restStock = {}) const;
+    toolpath::SurfaceFinishingBatch regenerateWithPrefix(
+        MachiningJob& job, const StepIndexer& indexer, const toolpath::ToolpathGenerationControl* control,
+        const std::string& resolvedStockPath, const RestStockWithPrefix& restStock) const;
     static std::string operationFingerprint(
         const MachiningJobDefinition& definition,
         const SurfaceFinishingOperationDefinition& operation);

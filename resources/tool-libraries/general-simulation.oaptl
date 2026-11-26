@@ -3,13 +3,13 @@
     "version":  1,
     "library":  {
                     "id":  "simulation-general-mm-v1",
-                    "name":  "【模拟测试】通用毫米制刀库（281 把）",
+                    "name":  "【模拟测试】通用毫米制刀库（291 把）",
                     "machine":  "虚拟三轴铣床 / 非实机刀位表",
-                    "description":  "用于常见毫米制 STEP 零件的孔、槽腔和外轮廓软件测试。9 把中心钻、254 把钻头、18 把平底铣刀，均已分配虚拟 T 号。仅模拟测试，不能直接作为实机加工依据。",
+                    "description":  "用于孔、槽腔、外轮廓和曲面精加工软件测试。9 把中心钻、254 把钻头、18 把平底铣刀和 10 把球头铣刀，均已分配虚拟 T 号。仅模拟测试，不能直接作为实机加工依据。",
                     "attributes":  {
                                        "simulation_only":  "true",
                                        "units":  "mm",
-                                       "revision":  "1",
+                                       "revision":  "2",
                                        "generator":  "tools/New-SimulationToolLibrary.ps1"
                                    },
                     "tools":  [
@@ -7037,6 +7037,256 @@
                                                          "units":  "mm",
                                                          "flutes":  "4"
                                                      }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d2",
+                                      "name":  "【模拟】球头铣刀 D2",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  2,
+                                                       "cutting_edge_length":  10,
+                                                       "overall_length":  40,
+                                                       "corner_radius":  1,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d6",
+                                      "name":  "【模拟】球头铣刀 D6",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  6,
+                                                       "cutting_edge_length":  30,
+                                                       "overall_length":  60,
+                                                       "corner_radius":  3,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d0.5",
+                                      "name":  "【模拟】球头铣刀 D0.5",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  0.5,
+                                                       "cutting_edge_length":  5,
+                                                       "overall_length":  35,
+                                                       "corner_radius":  0.25,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d1",
+                                      "name":  "【模拟】球头铣刀 D1",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  1,
+                                                       "cutting_edge_length":  5,
+                                                       "overall_length":  35,
+                                                       "corner_radius":  0.5,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d1.5",
+                                      "name":  "【模拟】球头铣刀 D1.5",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  1.5,
+                                                       "cutting_edge_length":  8,
+                                                       "overall_length":  38,
+                                                       "corner_radius":  0.75,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d3",
+                                      "name":  "【模拟】球头铣刀 D3",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  3,
+                                                       "cutting_edge_length":  15,
+                                                       "overall_length":  45,
+                                                       "corner_radius":  1.5,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d4",
+                                      "name":  "【模拟】球头铣刀 D4",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  4,
+                                                       "cutting_edge_length":  20,
+                                                       "overall_length":  50,
+                                                       "corner_radius":  2,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  6,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d8",
+                                      "name":  "【模拟】球头铣刀 D8",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  8,
+                                                       "cutting_edge_length":  40,
+                                                       "overall_length":  70,
+                                                       "corner_radius":  4,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  8,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d10",
+                                      "name":  "【模拟】球头铣刀 D10",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  10,
+                                                       "cutting_edge_length":  50,
+                                                       "overall_length":  80,
+                                                       "corner_radius":  5,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  10,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
+                                  },
+                                  {
+                                      "id":  "sim-v1-ball_end_mill-d12",
+                                      "name":  "【模拟】球头铣刀 D12",
+                                      "type":  "ball_end_mill",
+                                      "geometry":  {
+                                                       "diameter":  12,
+                                                       "cutting_edge_length":  60,
+                                                       "overall_length":  90,
+                                                       "corner_radius":  6,
+                                                       "tip_angle":  0,
+                                                       "tip_compensation":  0,
+                                                       "shank_diameter":  12,
+                                                       "holder_diameter":  32,
+                                                       "holder_length":  40,
+                                                       "spindle_envelope_diameter":  80,
+                                                       "spindle_envelope_length":  80
+                                                   },
+                                      "note":  "仅用于软件模拟和回归测试。几何、装夹和 S/F 为合成参数，不代表实物刀具或已验证加工条件。",
+                                      "through_coolant":  false,
+                                      "attributes":  {
+                                                         "simulation_only":  "true",
+                                                         "units":  "mm",
+                                                         "flutes":  "4"
+                                                     }
                                   }
                               ],
                     "controllers":  [
@@ -10963,6 +11213,146 @@
                                         {
                                             "tool_number":  1018,
                                             "tool_id":  "sim-v1-end_mill-d40",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  5,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1101,
+                                            "tool_id":  "sim-v1-ball_end_mill-d2",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  2,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1102,
+                                            "tool_id":  "sim-v1-ball_end_mill-d6",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  5,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1103,
+                                            "tool_id":  "sim-v1-ball_end_mill-d0.5",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  0,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1104,
+                                            "tool_id":  "sim-v1-ball_end_mill-d1",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  1,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1105,
+                                            "tool_id":  "sim-v1-ball_end_mill-d1.5",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  2,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1106,
+                                            "tool_id":  "sim-v1-ball_end_mill-d3",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  3,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1107,
+                                            "tool_id":  "sim-v1-ball_end_mill-d4",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  4,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1108,
+                                            "tool_id":  "sim-v1-ball_end_mill-d8",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  5,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1109,
+                                            "tool_id":  "sim-v1-ball_end_mill-d10",
+                                            "coolant":  "off",
+                                            "cutting":  {
+                                                            "spindle_speed":  6000,
+                                                            "horizontal_feed":  600,
+                                                            "vertical_feed":  150,
+                                                            "horizontal_rapid":  3000,
+                                                            "vertical_rapid":  1500,
+                                                            "peck_depth":  5,
+                                                            "drill_cycle":  "auto"
+                                                        }
+                                        },
+                                        {
+                                            "tool_number":  1110,
+                                            "tool_id":  "sim-v1-ball_end_mill-d12",
                                             "coolant":  "off",
                                             "cutting":  {
                                                             "spindle_speed":  6000,

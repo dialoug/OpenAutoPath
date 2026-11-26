@@ -151,14 +151,31 @@ paths:
               additionalProperties: false
               required: [feature, strategy, step]
               anyOf:
-                - {required: [tool]}
+                - {required: [tool], properties: {tool: {type: string, minLength: 1}}}
                 - {required: [autoTool], properties: {autoTool: {const: true}}}
+                - {required: [regionalFinish], properties: {strategy: {const: regional}, regionalFinish: {required: [tools]}}}
               properties:
                 document: {type: object}
                 autoTool: {type: boolean, description: Select eligible cutters from the active library}
                 feature: {type: string}
                 tool: {type: string}
-                strategy: {type: string}
+                strategy: {type: string, description: Engraving finish and rough accept a tool or autoTool for one or six directions. Regional finishing accepts one setup direction and either autoTool or regionalFinish.tools.}
+                regionalFinish:
+                  type: object
+                  required: [cuspHeight, slopeDegrees]
+                  properties:
+                    cuspHeight: {type: number, minimum: 0.001, maximum: 1, description: Target ball-tool cusp height in mm.}
+                    slopeDegrees: {type: number, minimum: 1, maximum: 89, description: Slope from setup XY in degrees.}
+                    rest: {type: boolean, description: Append reachable small-ball cleanup only where the preceding material checkpoint contains excess stock.}
+                    tools:
+                      type: object
+                      additionalProperties: false
+                      description: Manual regional selection from assigned library slots. Specify flat or ball or both. Omitted roles are skipped. Supply rest only when cleanup is enabled. Omit tools for automatic selection.
+                      anyOf: [{required: [flat]}, {required: [ball]}]
+                      properties:
+                        flat: {type: string, minLength: 1, description: Flat end mill for floors and walls.}
+                        ball: {type: string, minLength: 1, description: Ball end mill for chamfers and curved surfaces.}
+                        rest: {type: string, minLength: 1, description: Cleanup ball end mill smaller than the main ball or the main flat when no main ball is selected.}
                 step: {type: number, exclusiveMinimum: 0, maximum: 1000}
                 libraryId: {type: string}
       responses:

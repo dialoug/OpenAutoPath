@@ -718,7 +718,7 @@ oap::JsonObject definitionToJson(const MachiningJobDefinition& value)
     }
 
     return {
-        {std::string("schema_version"), kMachiningJobSchemaVersion},
+        {std::string("schema_version"), 14}, // Stable legacy execution fingerprint base.
         {std::string("id"), fromUtf8(value.id)},
         {std::string("name"), fromUtf8(value.name)},
         {std::string("created_at"), fromUtf8(value.createdAt)},
@@ -1373,7 +1373,9 @@ std::string MachiningJobStorage::serializeDefinition(
         [](const PocketOperationDefinition& op) { return op.parameters.has_value(); });
     const bool stockRoughing = definition.profileParameters.profile.machiningMode ==
         toolpath::ProfileMachiningMode::StockLayerRoughing;
-    const int fileVersion = stockRoughing ? 14 : (hasPocketOverrides ? 13 : 12);
+    const bool regional = std::any_of(definition.finishingOperations.begin(), definition.finishingOperations.end(),
+        [](const auto& op) { return op.parameters.region != toolpath::FinishRegion::Whole; });
+    const int fileVersion = regional ? 15 : stockRoughing ? 14 : (hasPocketOverrides ? 13 : 12);
     job.insert(std::string("schema_version"), fileVersion);
     const oap::JsonObject root{
         {std::string("format"), kFormatId},
@@ -1527,7 +1529,22 @@ std::string MachiningJobStorage::profileExecutionFingerprint(
 
 std::string MachiningJobStorage::finishingExecutionFingerprint(const MachiningJobDefinition& definition)
 {
-    return jsonFingerprint(domainExecutionJson(definition, ExecutionDomain::SurfaceFinishing));
+    auto inputs = domainExecutionJson(definition, ExecutionDomain::SurfaceFinishing);
+    int lastRest = -1;
+    for (const auto& op : definition.finishingOperations)
+        if (op.enabled && op.parameters.region == toolpath::FinishRegion::Rest)
+            lastRest = std::max(lastRest,op.sequence);
+    if (lastRest >= 0) {
+        auto prefix = definition;
+        const auto outsidePrefix = [lastRest](const auto& op){ return !op.enabled || op.sequence >= lastRest; };
+        std::erase_if(prefix.holeOperations,outsidePrefix);
+        std::erase_if(prefix.pocketOperations,outsidePrefix);
+        std::erase_if(prefix.profileOperations,outsidePrefix);
+        if (!prefix.holeOperations.empty()) inputs.insert("prior_holes",holeExecutionFingerprint(prefix));
+        if (!prefix.pocketOperations.empty()) inputs.insert("prior_pockets",pocketExecutionFingerprint(prefix));
+        if (!prefix.profileOperations.empty()) inputs.insert("prior_profiles",profileExecutionFingerprint(prefix));
+    }
+    return jsonFingerprint(inputs);
 }
 
 std::string MachiningJobStorage::setupInputFingerprint(

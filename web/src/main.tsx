@@ -59,6 +59,12 @@ type Hole = {
   faces: string[];
 };
 type Tool = Cutter;
+const differenceLabels = {
+  allowance: "剩余加工余量",
+  overcut: "过切区域",
+  missing: "初始毛坯缺料",
+} as const;
+type DifferenceView = keyof typeof differenceLabels;
 type Review = {
   operation?: string;
   toolId: string;
@@ -93,6 +99,7 @@ function App() {
   const [libraryTools, setLibraryTools] = useState<Tool[]>([]);
   useEffect(() => {
     let live = true;
+    setLibraryTools([]);
     if (library)
       json<Library>(artifact(library, "library.oaptl"))
         .then((doc) => {
@@ -164,6 +171,8 @@ function App() {
   const [faces, setFaces] = useState<Face[]>([]);
   const [path, setPath] = useState<Segment[]>([]);
   const [stock, setStock] = useState<{
+    jobId: string;
+    hasDifferenceFile: boolean;
     mesh: Face[];
     volume: number;
     comparison?: {
@@ -203,8 +212,26 @@ function App() {
       }}
     />
   );
-  const [stockView, setStockView] = useState("");
+  const [stockView, setStockView] = useState<DifferenceView | "">("");
+  const [differenceError, setDifferenceError] = useState("");
   const [showStock, setShowStock] = useState(false);
+  const differenceJob = stockView && showStock && inspector === "results" &&
+    stock?.hasDifferenceFile && stock.jobId === saved && !stock.differences ? stock.jobId : "";
+  useEffect(() => {
+    if (!differenceJob) return;
+    const controller = new AbortController();
+    json<Record<string, Face[]>>(artifact(differenceJob, "differences.json"), { signal: controller.signal })
+      .then((differences) => {
+        if (!controller.signal.aborted)
+          setStock((s) => s?.jobId === differenceJob ? { ...s, differences } : s);
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        setStockView("");
+        setDifferenceError("区域网格读取失败，可重新选择区域重试。" + String(e));
+      });
+    return () => controller.abort();
+  }, [differenceJob]);
   const [replay, setReplay] = useState<StockReplay | null>(null);
   const replayVisible = inspector === "results" ? replay : null;
   const [review, setReview] = useState<Review | null>(null);
@@ -243,6 +270,7 @@ function App() {
     setReview(null);
     setPath([]);
     setStock(null);
+    setDifferenceError("");
     setShowStock(false);
     setJob(j);
     localStorage.setItem("cam.job", j.id);
@@ -289,19 +317,16 @@ function App() {
             setInspector("results");
           }
         } else if (j.action === "simulate") {
-          const [r, mesh, differences] = await Promise.all([
+          const [r, mesh] = await Promise.all([
             json<{ volume: number; operations: number }>(
-              artifact(j.id, "result.json"),
+              artifact(j.id, "result.json"), { signal: controller.signal },
             ),
-            json<Face[]>(artifact(j.id, "stock.json")),
-            j.files?.includes("differences.json")
-              ? json<Record<string, Face[]>>(artifact(j.id, "differences.json"))
-              : undefined,
+            json<Face[]>(artifact(j.id, "stock.json"), { signal: controller.signal }),
           ]);
           if (live) {
             setInspector("results");
             setStockView("");
-            setStock({ ...r, mesh, differences });
+            setStock({ ...r, mesh, jobId: j.id, hasDifferenceFile: !!j.files?.includes("differences.json") });
             setShowStock(true);
             setReview(null);
             setPath([]);
@@ -1099,7 +1124,7 @@ function App() {
                     ) : region ? (
                       <>
                         <PlanningControls
-                          key={region.id}
+                          key={library + ":" + region.id}
                           feature={region}
                           cutters={library ? libraryTools : tools}
                           plan={plan}
@@ -1203,24 +1228,22 @@ function App() {
                       <select
                         value={stockView}
                         onChange={(e) => {
-                          setStockView(e.target.value);
+                          setDifferenceError("");
+                          setStockView(e.target.value as DifferenceView | "");
                           setShowStock(true);
                         }}
                       >
                         <option value="">仿真毛坯</option>
-                        {Object.keys(stock.differences || {}).map((key) => (
-                          <option key={key} value={key}>
-                            {
-                              {
-                                allowance: "剩余加工余量",
-                                overcut: "过切区域",
-                                missing: "初始毛坯缺料",
-                              }[key]
-                            }
-                          </option>
-                        ))}
+                        {stock.hasDifferenceFile && (Object.keys(differenceLabels) as DifferenceView[])
+                          .filter((key) => stock.differences ? key in stock.differences || key === stockView
+                                                            : stock.comparison![key] > 0)
+                          .map((key) => <option key={key} value={key}>{differenceLabels[key]}</option>)}
                       </select>
                     </label>
+                    {differenceJob && <p role="status">正在读取区域网格，当前显示仿真毛坯。</p>}
+                    {stockView && stock.differences && !(stockView in stock.differences) &&
+                      <p role="status">该区域没有可显示的网格，当前显示仿真毛坯。</p>}
+                    {differenceError && <p role="alert">{differenceError}</p>}
                     <p>
                       剩余加工余量 {stock.comparison.allowance.toFixed(3)} mm³ ·
                       初始缺料 {stock.comparison.missing.toFixed(3)} mm³

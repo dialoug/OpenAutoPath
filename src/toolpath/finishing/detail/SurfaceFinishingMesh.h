@@ -17,6 +17,9 @@ inline void checkCancellation(const ToolpathGenerationControl* control)
 
 struct SurfaceMesh {
     ocl::STLSurf surface;
+    // One analytic face classification per triangle, only for regional planning.
+    struct FacePatch { FinishRegion region; std::size_t face; };
+    std::vector<FacePatch> faceRegions;
     double minX = std::numeric_limits<double>::infinity();
     double minY = std::numeric_limits<double>::infinity();
     double minZ = std::numeric_limits<double>::infinity();

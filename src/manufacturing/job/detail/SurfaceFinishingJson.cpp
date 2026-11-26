@@ -33,6 +33,7 @@ bool integer(const oap::JsonValue& value, double low, double high)
 
 bool validFinishingParameters(const P& p)
 {
+    if (!toolpath::validRegionParameters(p)) return false;
     for (const auto& dimension : dimensions) {
         const double value = p.*(dimension.value);
         const bool nonNegative = dimension.value == &P::cornerRadius || dimension.value == &P::allowance ||
@@ -80,6 +81,13 @@ oap::JsonArray finishingOperationsToJson(const std::vector<SurfaceFinishingOpera
             parameters.insert(dimension.name, op.parameters.*(dimension.value));
         parameters.insert("cutter_kind", static_cast<int>(op.parameters.cutterKind));
         parameters.insert("mode", static_cast<int>(op.parameters.mode));
+        if (op.parameters.region != toolpath::FinishRegion::Whole) {
+            parameters.insert("region", static_cast<int>(op.parameters.region));
+            parameters.insert("cusp_height", op.parameters.cuspHeight);
+            parameters.insert("slope_degrees", op.parameters.slopeDegrees);
+            parameters.insert("previous_diameter", op.parameters.previousDiameter);
+            parameters.insert("previous_flat", op.parameters.previousFlat);
+        }
         parameters.insert("max_moves", static_cast<double>(op.parameters.maxMoves));
         parameters.insert("max_samples", static_cast<double>(op.parameters.maxSamples));
         parameters.insert("max_triangles", static_cast<double>(op.parameters.maxTriangles));
@@ -122,6 +130,13 @@ std::vector<SurfaceFinishingOperationDefinition> finishingOperationsFromJson(con
             if (!dimensionValue.isUndefined()) op.parameters.*(dimension.value) = dimensionValue.toDouble();
         }
         op.parameters.mode = static_cast<toolpath::EngravingMachiningMode>(p.value("mode").toInt(0));
+        if (p.contains("region")) {
+            op.parameters.region = static_cast<toolpath::FinishRegion>(p.value("region").toInt());
+            op.parameters.cuspHeight = p.value("cusp_height").toDouble();
+            op.parameters.slopeDegrees = p.value("slope_degrees").toDouble();
+            op.parameters.previousDiameter = p.value("previous_diameter").toDouble();
+            op.parameters.previousFlat = p.value("previous_flat").toBool();
+        }
         if (p.contains("max_moves"))
             op.parameters.maxMoves = static_cast<std::size_t>(p.value("max_moves").toDouble());
         op.parameters.cutterKind = static_cast<toolpath::FinishingCutterKind>(p.value("cutter_kind").toInt());
@@ -151,6 +166,10 @@ std::string validateFinishingJson(const oap::JsonObject& job, bool required)
         if (!op.value("parameters").isObject() || !op.value("target").isObject())
             return "engraving operation is missing parameters/target";
         const auto p = op.value("parameters").toObject();
+        if (p.contains("region") && (job.value("schema_version").toInt() < 15 ||
+            !integer(p.value("region"), 1, 6) || !p.value("cusp_height").isDouble() ||
+            !p.value("slope_degrees").isDouble() || !p.value("previous_diameter").isDouble() || !p.value("previous_flat").isBool()))
+            return "invalid regional finishing parameters or file version";
         const bool requireLayeredFields = job.value("schema_version").toInt() >= 12;
         for (const auto& dimension : dimensions) {
             const auto dimensionValue = p.value(dimension.name);

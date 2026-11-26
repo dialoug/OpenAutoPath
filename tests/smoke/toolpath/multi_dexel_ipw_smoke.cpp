@@ -170,6 +170,53 @@ bool immutableRemovalIsMonotonicAndDeterministic()
                   "cancellation must preserve the immutable parent");
 }
 
+bool openCutsMatchFullBandSweep()
+{
+    using namespace oap::toolpath;
+    TopoDS_Compound layers;
+    BRep_Builder builder;
+    builder.MakeCompound(layers);
+    builder.Add(layers, BRepPrimAPI_MakeBox(24, 16, 3).Shape());
+    builder.Add(layers, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 5), 24, 16, 3).Shape());
+    std::string error;
+    const auto stock = rasterize(layers, error);
+    if (!expect(stock && stock->valid(), "layered sweep stock should rasterize")) return false;
+
+    auto path = pocketCut(1, 21, 8, 5);
+    auto& moves = path.clearing.moves;
+    const auto segment = [&](gp_Pnt from, gp_Pnt to) {
+        auto move = moves.front();
+        move.from = from;
+        move.to = to;
+        moves.push_back(move);
+    };
+    segment({22, 4, 7}, {2, 12, 0.5});
+    segment({3, 5, 1}, {10, 7, 7});
+    segment({10, 7, 7}, {10, 7, -0.2});
+    segment({2, 5, 4}, {2.0000001, 5, 2});
+    auto reference = path;
+    // The same XY footprints well below the stock force the general interval
+    // algorithm on every touched tile without changing any material.
+    for (auto move : moves) {
+        move.from.Translate({0, 0, -100});
+        move.to.Translate({0, 0, -100});
+        reference.clearing.moves.push_back(move);
+    }
+    for (const double corner : {0.0, 0.8, 2.0, 6.0}) {
+        auto params = cutterParams(std::max(4.0, 2 * corner));
+        params.tool.cuttingEdgeLength = 16;
+        params.tool.cornerRadius = corner;
+        const auto open = stock->applyPocket(path, params, 0, options(true));
+        const auto full = stock->applyPocket(reference, params, 0, options(false));
+        if (!expect(open.stock && full.stock && open.changedCellCount > 0 &&
+                    open.changedCellCount == full.changedCellCount &&
+                    open.stock->contentFingerprint() == full.stock->contentFingerprint(),
+                    "open flat, bull and ball sweeps must match all original material intervals"))
+            return false;
+    }
+    return true;
+}
+
 bool tileUpdatesRespectBudgetsAndRollbackFailures()
 {
     using namespace oap::toolpath;
@@ -637,6 +684,7 @@ int main()
         !incrementalStatisticsAndLazyFingerprintRemainDeterministic() ||
         !holeAllowanceRegionCoversConicalBottomAndMargins() ||
         !immutableRemovalIsMonotonicAndDeterministic() ||
+        !openCutsMatchFullBandSweep() ||
         !tileUpdatesRespectBudgetsAndRollbackFailures() ||
         !comparisonClassifiesAllowanceAndOvercut()) {
         return 1;

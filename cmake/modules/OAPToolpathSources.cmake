@@ -4,6 +4,9 @@ oap_module_sources(oap_toolpath_finishing OAP_TOOLPATH_FINISHING_SOURCES
     src/toolpath/finishing/SurfaceFinishingBatch.h
     src/toolpath/finishing/SurfaceFinishing.h
     src/toolpath/finishing/SurfaceFinishing.cpp
+    src/toolpath/finishing/detail/RegionalFinishing.h
+    src/toolpath/finishing/detail/RegionalFinishing.cpp
+    src/toolpath/finishing/detail/ProjectionIndex.h
     src/toolpath/finishing/detail/SurfaceFinishingMesh.h
     src/toolpath/finishing/detail/SurfaceFinishingMesh.cpp)
 
@@ -212,6 +215,7 @@ oap_module_sources(oap_toolpath_profile OAP_TOOLPATH_PROFILE_SOURCES
     src/toolpath/profile/geometry/ProfileRegion.h
     src/toolpath/profile/geometry/ProfileRegionBuilder.cpp
     src/toolpath/profile/geometry/ProfileStockEnvelope.cpp
+    src/toolpath/profile/geometry/ProfileStockEnvelope.h
     src/toolpath/profile/geometry/ProfileRegionBuilder.h
     src/toolpath/profile/planning/ProfileContour.cpp
     src/toolpath/profile/planning/ProfileContour.h

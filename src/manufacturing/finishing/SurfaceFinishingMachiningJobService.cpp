@@ -251,8 +251,7 @@ bool SurfaceFinishingMachiningJobService::capture(
         if (other.id != operation.id && other.toolControllerId == operation.toolControllerId)
             return reject("Engraving tool controller ID is shared by another operation.");
     operation.parameters = request.result->effectiveParams;
-    operation.algorithmId = operation.parameters.mode == toolpath::EngravingMachiningMode::StockRoughingAndFinishing
-        ? toolpath::kOpenCamLibStockEngravingAlgorithmId : toolpath::kOpenCamLibSurfaceFinishingAlgorithmId;
+    operation.algorithmId = toolpath::finishingAlgorithm(operation.parameters);
     operation.target.unitIds = request.unitIds;
     std::sort(operation.target.unitIds.begin(), operation.target.unitIds.end());
     operation.target.unitIds.erase(std::unique(operation.target.unitIds.begin(), operation.target.unitIds.end()), operation.target.unitIds.end());
@@ -333,14 +332,18 @@ bool SurfaceFinishingMachiningJobService::replaceFamily(
         usedIds.insert(item.id);
         lastSequence = std::max(lastSequence, item.sequence);
     }
-    def.finishingOperations.clear();
+    std::erase_if(def.finishingOperations, [](const auto& op){ return op.parameters.region == toolpath::FinishRegion::Whole; });
     toolpath::SurfaceFinishingBatch batch;
+    if (const auto* old = job.currentFinishingResult()) {
+        for (const auto& op : old->operations)
+            if (op.result.effectiveParams.region != toolpath::FinishRegion::Whole) batch.operations.push_back(op);
+    }
     for (const auto& request : requests) {
         const auto setup = std::find_if(def.setups.begin(), def.setups.end(),
             [&](const auto& item) { return item.face == request.setupFace; });
         SurfaceFinishingOperationDefinition operation;
         const auto previous = std::find_if(previousOperations.begin(), previousOperations.end(),
-            [&](const auto& item) { return item.setupId == setup->id; });
+            [&](const auto& item) { return item.setupId == setup->id && item.parameters.region == toolpath::FinishRegion::Whole; });
         if (previous != previousOperations.end()) {
             operation = *previous;
         } else {
@@ -358,8 +361,7 @@ bool SurfaceFinishingMachiningJobService::replaceFamily(
                 return reject("Engraving controller ID is shared by another operation.");
         }
         operation.parameters = request.result->effectiveParams;
-        operation.algorithmId = operation.parameters.mode == toolpath::EngravingMachiningMode::StockRoughingAndFinishing
-            ? toolpath::kOpenCamLibStockEngravingAlgorithmId : toolpath::kOpenCamLibSurfaceFinishingAlgorithmId;
+        operation.algorithmId = toolpath::finishingAlgorithm(operation.parameters);
         operation.target.unitIds = request.unitIds;
         std::sort(operation.target.unitIds.begin(), operation.target.unitIds.end());
         operation.target.unitIds.erase(std::unique(operation.target.unitIds.begin(), operation.target.unitIds.end()), operation.target.unitIds.end());
@@ -404,7 +406,17 @@ bool SurfaceFinishingMachiningJobService::replaceFamily(
 
 toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerate(
     MachiningJob& job, const StepIndexer& indexer, const toolpath::ToolpathGenerationControl* control,
-    const std::string& resolvedStockPath) const
+    const std::string& resolvedStockPath, const RestStockProvider& restStock) const
+{
+    RestStockWithPrefix provider;
+    if (restStock)
+        provider = [&](const auto& op, const auto*) { return restStock(op); };
+    return regenerateWithPrefix(job, indexer, control, resolvedStockPath, provider);
+}
+
+toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerateWithPrefix(
+    MachiningJob& job, const StepIndexer& indexer, const toolpath::ToolpathGenerationControl* control,
+    const std::string& resolvedStockPath, const RestStockWithPrefix& restStock) const
 {
     toolpath::SurfaceFinishingBatch batch;
     const auto errors = job.validationErrors();
@@ -412,7 +424,12 @@ toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerate(
     MachiningJob next = job;
     auto& def = next.definition();
     std::vector<SurfaceFinishingOperationDefinition*> ordered;
-    std::map<std::vector<std::string>, TopoDS_Shape> planningStocks;
+    struct PlanningShapes {
+        TopoDS_Compound target;
+        TopoDS_Shape stock;
+    };
+    std::map<std::vector<std::string>, PlanningShapes> planningShapes;
+    toolpath::RegionalFinishingCache geometry;
     for (auto& op : def.finishingOperations) if (op.enabled) ordered.push_back(&op);
     // One shared budget for the enabled layered family. Historic definitions
     // may carry different per-operation settings; honor the strictest budget.
@@ -431,27 +448,28 @@ toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerate(
         if (targetFingerprint(def.part, op->target.unitIds) != op->target.geometryFingerprint) {
             fail(batch, "Engraving target identity changed; reselect the complete target: " + op->id); return batch;
         }
-        BRep_Builder builder;
-        TopoDS_Compound target;
-        builder.MakeCompound(target);
-        std::vector<TopoDS_Shape> targetUnits;
-        for (const auto& unit : op->target.unitIds) {
-            const auto* shape = indexer.shapeForUnit(unit);
-            if (!shape || shape->IsNull()) { fail(batch, "Engraving target unit is missing: " + unit); return batch; }
-            builder.Add(target, *shape);
-            targetUnits.push_back(*shape);
-        }
+        auto& [target, stock] = planningShapes[op->target.unitIds];
         op->parameters = boundParameters(op->parameters, controller->tool);
         if (!detail::validFinishingParameters(op->parameters) || !sameBoundGeometry(op->parameters, controller->tool)) {
             fail(batch, "Bound engraving tool/parameters are invalid: " + op->id); return batch;
         }
         const gp_Ax3 frame(toPoint(setup->origin), gp_Dir(setup->zAxis.x, setup->zAxis.y, setup->zAxis.z),
             gp_Dir(setup->xAxis.x, setup->xAxis.y, setup->xAxis.z));
-        auto& stock = planningStocks[op->target.unitIds];
-        std::string stockError;
-        if (stock.IsNull()) stock = buildPlanningStock(def.stock, targetUnits, &stockError, control, resolvedStockPath);
-        if (control && control->cancelled()) { batch.cancelled = true; batch.operations.clear(); return batch; }
-        if (stock.IsNull()) { fail(batch, stockError); return batch; }
+        if (target.IsNull()) {
+            BRep_Builder builder;
+            builder.MakeCompound(target);
+            std::vector<TopoDS_Shape> targetUnits;
+            for (const auto& unit : op->target.unitIds) {
+                const auto* shape = indexer.shapeForUnit(unit);
+                if (!shape || shape->IsNull()) { fail(batch, "Engraving target unit is missing: " + unit); return batch; }
+                builder.Add(target, *shape);
+                targetUnits.push_back(*shape);
+            }
+            std::string stockError;
+            stock = buildPlanningStock(def.stock, targetUnits, &stockError, control, resolvedStockPath);
+            if (control && control->cancelled()) { batch.cancelled = true; batch.operations.clear(); return batch; }
+            if (stock.IsNull()) { fail(batch, stockError); return batch; }
+        }
         const bool layered = op->parameters.mode == toolpath::EngravingMachiningMode::StockRoughingAndFinishing;
         auto generationParams = op->parameters;
         if (layered) {
@@ -461,7 +479,9 @@ toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerate(
             }
             generationParams.maxMoves = remainingMoves;
         }
-        auto result = toolpath::SurfaceFinishing().generate(target, frame, generationParams, control, &stock);
+        toolpath::RestMaterialQuery material;
+        if (generationParams.region == toolpath::FinishRegion::Rest && restStock) material = restStock(*op, &batch);
+        auto result = toolpath::SurfaceFinishing().generate(target, frame, generationParams, control, &stock, material, geometry);
         if (result.cancelled) { batch.cancelled = true; batch.operations.clear(); return batch; }
         if (!result.ok) { fail(batch, result.error); return batch; }
         if (layered) {
@@ -475,9 +495,12 @@ toolpath::SurfaceFinishingBatch SurfaceFinishingMachiningJobService::regenerate(
         op->inputFingerprint = operationFingerprint(def, *op);
         op->state = setup->confirmation.confirmed ? JobOperationState::Warning : JobOperationState::NeedsReview;
         batch.operations.push_back(runtimeOperation(*op, *setup, controller->tool, std::move(result)));
+        const auto& completed = batch.operations.back();
+        const auto params = completed.result.toolpathParams();
+        batch.validation.append(toolpath::ToolpathProgramValidator().validate(completed.toProgram(), params));
+        if (!batch.validation.ok()) { batch.operations.clear(); return batch; }
+        if (batch.operations.size() == 1) batch.effectiveParams = params;
     }
-    validateBatch(batch);
-    if (!batch.validation.ok()) { batch.operations.clear(); return batch; }
     if (control && control->cancelled()) { batch.cancelled = true; batch.operations.clear(); return batch; }
     next.setFinishingResult(batch, MachiningJobStorage::finishingExecutionFingerprint(def));
     if (!refreshActivePlan(next, job)) { fail(batch, "Regenerated engraving cannot restore the active IPW plan."); return batch; }

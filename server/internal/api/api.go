@@ -18,6 +18,17 @@ func respond(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func validRegionalTools(options *jobs.RegionalFinishOptions, automatic bool, singleTool string) bool {
+	if options == nil {
+		return false
+	}
+	if automatic {
+		return options.Tools == nil
+	}
+	t := options.Tools
+	return singleTool == "" && t != nil && (t.Flat != "" || t.Ball != "") && options.Rest == (t.Rest != "")
+}
+
 func Handler(manager *jobs.Manager, web string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +66,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 				AutoTool                                    bool `json:"autoTool"`
 				Step                                        float64
 				StockRoughing                               *jobs.ProfileStockRoughingOptions `json:"stockRoughing"`
+				RegionalFinish                              *jobs.RegionalFinishOptions       `json:"regionalFinish"`
 			}
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
 			dec.DisallowUnknownFields()
@@ -65,12 +77,14 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 				(action == "rebuild" && input.Operation == "") ||
 				(action == "setups" && input.ConfirmedSetups == nil) ||
 				((action == "simulate" || action == "replay" || action == "export" || action == "setups" || action == "rebuild" || action == "fixture-audit") && len(input.Document) == 0) ||
-				(action == "plan" && (input.Feature == "" || (!input.AutoTool && input.Tool == "") || input.Step <= 0 || input.Step > 1000)) {
+				(input.RegionalFinish != nil && (action != "plan" || input.Strategy != "regional" || input.RegionalFinish.CuspHeight < 0.001 || input.RegionalFinish.CuspHeight > 1 || input.RegionalFinish.SlopeDegrees < 1 || input.RegionalFinish.SlopeDegrees > 89)) ||
+				(input.Strategy == "regional" && (!validRegionalTools(input.RegionalFinish, input.AutoTool, input.Tool) || !strings.HasPrefix(input.Feature, "engrave-") || input.Feature == "engrave-all")) ||
+				(action == "plan" && (input.Feature == "" || (!input.AutoTool && input.Tool == "" && input.Strategy != "regional") || input.Step <= 0 || input.Step > 1000)) {
 				http.Error(w, "invalid document request", 400)
 				return
 			}
 			req := jobs.Request{Action: action, Quality: input.Quality, CompletedMoves: input.CompletedMoves, StockID: input.StockID, ConfirmedSetups: input.ConfirmedSetups, Document: input.Document, Operation: input.Operation, AppendID: input.AppendID,
-				Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, StockRoughing: input.StockRoughing, LibraryID: input.LibraryID, Step: input.Step}
+				Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, StockRoughing: input.StockRoughing, RegionalFinish: input.RegionalFinish, LibraryID: input.LibraryID, Step: input.Step}
 			job, err := manager.Submit(owner(r), r.PathValue("id"), req, nil)
 			if errors.Is(err, os.ErrNotExist) {
 				http.NotFound(w, r)

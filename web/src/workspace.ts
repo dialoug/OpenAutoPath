@@ -22,6 +22,7 @@ const stageLabels: Record<string, string> = {
   meshing: "正在生成模型预览网格",
   generating: "正在计算刀路",
   engraving: "正在计算雕刻刀路",
+  regional_finishing: "正在按曲面分区规划精加工",
   rebuilding: "正在重建工序刀路",
   preparing_stock: "正在准备仿真毛坯",
   simulating: "正在仿真加工余料",

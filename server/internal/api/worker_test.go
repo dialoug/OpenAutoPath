@@ -905,6 +905,78 @@ func TestNativeCAMWorkflow(t *testing.T) {
 			}
 		}
 	}
+	t.Run("regional finishing round trip", func(t *testing.T) {
+		options := map[string]any{"feature": "engrave-+Z", "strategy": "regional", "autoTool": true, "step": 2,
+			"regionalFinish": map[string]any{"cuspHeight": 0.08, "slopeDegrees": 45, "rest": false}}
+		planned := wait(call("POST", projectURL+"/plan", docRequest(project, options), 202), "done")
+		document := readProject(planned)
+		var decoded struct {
+			Version int `json:"schema_version"`
+			Job     struct {
+				Operations []struct {
+					ID        string
+					Algorithm string `json:"algorithm_id"`
+				} `json:"surface_finishing_operations"`
+			}
+		}
+		if err := json.Unmarshal(document, &decoded); err != nil || decoded.Version != 15 || len(decoded.Job.Operations) == 0 {
+			t.Fatalf("regional project did not persist: version %d, %v", decoded.Version, err)
+		}
+		op := decoded.Job.Operations[len(decoded.Job.Operations)-1]
+		if !strings.HasPrefix(op.Algorithm, "regional.") {
+			t.Fatal(op.Algorithm)
+		}
+		rebuilt := wait(call("POST", projectURL+"/rebuild", docRequest(document, map[string]any{"operation": op.ID}), 202), "done")
+		if len(call("GET", "/api/jobs/"+rebuilt.ID+"/files/reference.nc", nil, 200)) == 0 {
+			t.Fatal("empty regional NC")
+		}
+	})
+	t.Run("engraving cutter selection", func(t *testing.T) {
+		type controller struct {
+			ID   string
+			Tool struct {
+				ID       string `json:"tool_id"`
+				Kind     string `json:"tool_type"`
+				Number   int    `json:"tool_number"`
+				Diameter float64
+			}
+		}
+		for _, tc := range []struct {
+			feature, strategy, kind, tool string
+			count                         int
+		}{
+			{"engrave-all", "finish", "ball_end_mill", "", 6},
+			{"engrave-+Z", "rough", "end_mill", "", 1},
+			{"engrave-+Z", "regional", "end_mill", millingTool, 0},
+		} {
+			args := map[string]any{"feature": tc.feature, "strategy": tc.strategy, "step": 2, "autoTool": tc.tool == ""}
+			if tc.strategy == "regional" {
+				args["regionalFinish"] = map[string]any{"cuspHeight": 0.02, "slopeDegrees": 45, "tools": map[string]string{"flat": tc.tool}}
+			}
+			j := wait(call("POST", projectURL+"/plan", docRequest(nil, args), 202), "done")
+			var d struct {
+				Job struct {
+					Ops []struct {
+						Controller string `json:"tool_controller_id"`
+					} `json:"surface_finishing_operations"`
+					Controllers []controller `json:"tool_controllers"`
+				}
+			}
+			if err := json.Unmarshal(readProject(j), &d); err != nil || len(d.Job.Ops) == 0 || (tc.count > 0 && len(d.Job.Ops) != tc.count) {
+				t.Fatalf("%s missing planned operations: %v", tc.strategy, err)
+			}
+			for _, op := range d.Job.Ops {
+				i := slices.IndexFunc(d.Job.Controllers, func(c controller) bool { return c.ID == op.Controller })
+				if i < 0 {
+					t.Fatal("missing engraving controller")
+				}
+				cutter := d.Job.Controllers[i].Tool
+				if cutter.Kind != tc.kind || cutter.Number <= 0 || (tc.tool != "" && cutter.ID != tc.tool) || (tc.tool == "" && cutter.Diameter != 4) {
+					t.Fatalf("%s unexpected cutter %+v", tc.strategy, cutter)
+				}
+			}
+		}
+	})
 	six := wait(call("POST", projectURL+"/plan", docRequest(project, map[string]any{"feature": "engrave-all", "strategy": "finish", "step": 2, "tool": millingTool}), 202), "done")
 	var sixDoc struct {
 		Job struct {

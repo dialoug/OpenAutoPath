@@ -24,6 +24,8 @@
 #include <kdtree.hpp>
 
 #include "detail/SurfaceFinishingMesh.h"
+#include "detail/RegionalFinishing.h"
+#include "detail/ProjectionIndex.h"
 #include "toolpath/core/ToolpathParallel.h"
 
 namespace oap::toolpath {
@@ -130,39 +132,7 @@ std::unique_ptr<ocl::MillingCutter> makeCutter(const SurfaceFinishingParams& p)
     throw std::runtime_error("Unsupported engraving cutter kind.");
 }
 
-// The mesh outlives every query. OCL's KDTree copies bucket entries during
-// construction and search, so store references instead of copying triangles.
-struct TriangleRef {
-    const ocl::Triangle& triangle;
-    const ocl::Bbox& bb;
-};
-
-class ProjectionIndex {
-public:
-    explicit ProjectionIndex(const ocl::STLSurf& surface)
-    {
-        std::list<TriangleRef> entries;
-        for (const auto& triangle : surface.tris)
-            entries.push_back({triangle, triangle.bb});
-        tree.setXYDimensions();
-        tree.setBucketSize(8);
-        tree.build(entries);
-    }
-
-    void drop(ocl::CLPoint& point, const ocl::MillingCutter& cutter)
-    {
-        // The pinned OCL search only reads the built tree and returns a new
-        // list per query. Preserve PointDropCutter's candidate order and tests.
-        const std::unique_ptr<std::list<TriangleRef>> hits(tree.search_cutter_overlap(&cutter, &point));
-        for (const auto& hit : *hits) {
-            if (cutter.overlaps(point, hit.triangle) && point.below(hit.triangle))
-                cutter.dropCutter(point, hit.triangle);
-        }
-    }
-
-private:
-    ocl::KDTree<TriangleRef> tree;
-};
+using finishing_detail::ProjectionIndex;
 
 struct RasterNode {
     double x = 0;
@@ -581,10 +551,78 @@ void projectRaster(const finishing_detail::SurfaceMesh& mesh,
 
 } // namespace
 
+struct RegionalFinishingCache::Entry {
+    TopoDS_Shape target;
+    gp_Ax3 frame;
+    double deflection = 0;
+    std::size_t maxTriangles = 0;
+    finishing_detail::SurfaceMesh mesh;
+    // The tree stores references to mesh triangles and must die first.
+    std::unique_ptr<finishing_detail::ProjectionIndex> index;
+
+    bool matches(const TopoDS_Shape& shape, const gp_Ax3& axes, const SurfaceFinishingParams& p) const
+    {
+        return target.IsEqual(shape) && deflection == p.meshDeflection && maxTriangles == p.maxTriangles &&
+            frame.Location().XYZ().IsEqual(axes.Location().XYZ(), 0.0) &&
+            frame.XDirection().XYZ().IsEqual(axes.XDirection().XYZ(), 0.0) &&
+            frame.YDirection().XYZ().IsEqual(axes.YDirection().XYZ(), 0.0) &&
+            frame.Direction().XYZ().IsEqual(axes.Direction().XYZ(), 0.0);
+    }
+};
+RegionalFinishingCache::RegionalFinishingCache() = default;
+RegionalFinishingCache::~RegionalFinishingCache() = default;
+
+RegionalFinishingCache::Entry& RegionalFinishingCache::prepare(const TopoDS_Shape& target,
+    const gp_Ax3& frame, const SurfaceFinishingParams& p, const ToolpathGenerationControl* control,
+    SurfaceFinishingMetrics& metrics)
+{
+    if (entry && entry->matches(target, frame, p)) {
+        metrics.reusedRegionalMesh = true;
+        return *entry;
+    }
+    entry.reset();
+    auto next = std::make_unique<Entry>();
+    next->target = target;
+    next->frame = frame;
+    next->deflection = p.meshDeflection;
+    next->maxTriangles = p.maxTriangles;
+    finishing_detail::meshTarget(target, frame, p, control, next->mesh, metrics);
+    entry = std::move(next);
+    return *entry;
+}
+
+RegionalToolCoverage RegionalFinishingCache::compareBallTools(const TopoDS_Shape& target, const gp_Ax3& frame,
+    const std::vector<SurfaceFinishingParams>& candidates, const RestMaterialQuery& material)
+{
+    if (candidates.empty()) return {};
+    const auto& first = candidates.front();
+    for (const auto& p : candidates) {
+        validate(target, frame, p);
+        if (!validRegionParameters(p) || p.cutterKind != FinishingCutterKind::Ball ||
+            p.region == FinishRegion::Whole || p.region != first.region || p.cuspHeight != first.cuspHeight ||
+            p.slopeDegrees != first.slopeDegrees || p.meshDeflection != first.meshDeflection ||
+            p.previousDiameter != first.previousDiameter || p.previousFlat != first.previousFlat ||
+            p.maxTriangles != first.maxTriangles || (p.region == FinishRegion::Rest && !material))
+            throw std::runtime_error("Incompatible regional ball tool comparison.");
+    }
+    SurfaceFinishingMetrics metrics;
+    auto& data = prepare(target, frame, first, nullptr, metrics);
+    return finishing_detail::compareBallTools(data.mesh, data.index, frame, candidates, material);
+}
+
 SurfaceFinishingResult SurfaceFinishing::generate(
     const TopoDS_Shape& target, const gp_Ax3& machiningFrame,
     const SurfaceFinishingParams& params, const ToolpathGenerationControl* control,
-    const TopoDS_Shape* stock) const
+    const TopoDS_Shape* stock, const RestMaterialQuery& material) const
+{
+    RegionalFinishingCache cache;
+    return generate(target, machiningFrame, params, control, stock, material, cache);
+}
+
+SurfaceFinishingResult SurfaceFinishing::generate(
+    const TopoDS_Shape& target, const gp_Ax3& machiningFrame,
+    const SurfaceFinishingParams& params, const ToolpathGenerationControl* control,
+    const TopoDS_Shape* stock, const RestMaterialQuery& material, RegionalFinishingCache& cache) const
 {
     SurfaceFinishingResult result;
     result.effectiveParams = params;
@@ -592,21 +630,29 @@ SurfaceFinishingResult SurfaceFinishing::generate(
     try {
         checkCancellation(control);
         validate(target, machiningFrame, params);
+        if (!validRegionParameters(params)) throw std::runtime_error("Invalid regional finishing parameters.");
         if (params.mode == EngravingMachiningMode::StockRoughingAndFinishing && (!stock || stock->IsNull()))
             throw std::runtime_error("Stock engraving requires declared planning stock.");
         std::optional<finishing_detail::SurfaceMesh> stockBounds;
         if (stock) stockBounds.emplace(finishing_detail::stockEnvelope(*stock, machiningFrame));
         checkCancellation(control);
-        finishing_detail::SurfaceMesh mesh;
         const auto meshStart = Clock::now();
-        finishing_detail::meshTarget(target, machiningFrame, params, control, mesh, result.metrics);
+        RegionalFinishingCache transient;
+        auto& data = (params.region == FinishRegion::Whole ? transient : cache)
+            .prepare(target, machiningFrame, params, control, result.metrics);
+        const auto& mesh = data.mesh;
         result.metrics.meshMilliseconds = milliseconds(meshStart);
         result.metrics.triangleCount = mesh.surface.tris.size();
         const auto projectionStart = Clock::now();
-        projectRaster(mesh, machiningFrame, params, control, stockBounds ? &*stockBounds : nullptr, result);
+        if (params.region == FinishRegion::Whole)
+            projectRaster(mesh, machiningFrame, params, control, stockBounds ? &*stockBounds : nullptr, result);
+        else
+            finishing_detail::regionalPaths(mesh, data.index, machiningFrame, params, stockBounds ? &*stockBounds : nullptr,
+                material, control, result);
         result.metrics.projectionMilliseconds = milliseconds(projectionStart);
         checkCancellation(control);
-        result.warning = "Sampled OpenCAMLib engraving candidate for reference NC only. "
+        if (params.region == FinishRegion::Whole)
+            result.warning = "Sampled OpenCAMLib engraving candidate for reference NC only. "
             "Midpoint refinement is not continuous swept-tool collision verification. "
             "Exact stock occupancy, fixtures, shank and holder are not checked; vertical walls, undercuts "
             "and sub-sample features may remain unmachined. Allowance is along local +Z, "
@@ -615,7 +661,8 @@ SurfaceFinishingResult SurfaceFinishing::generate(
             result.warning += " Layered passes scan the declared stock bounding envelope, not exact residual stock. "
                 "The final rough pass follows target plus roughing allowance before finishing. "
                 "Step-down limits the nominal sampled envelope; inter-row scallops and residual engagement require IPW verification.";
-        result.ok = true;
+        result.ok = !result.emptyRegion;
+        if (result.emptyRegion) result.error = "No reachable cutting passes for this region.";
     } catch (const finishing_detail::Cancelled&) {
         result.cancelled = true;
         result.error = "Engraving cancelled.";
@@ -663,19 +710,26 @@ ToolpathProgram SurfaceFinishingResult::toProgram(
     operation.operationId = operationId;
     operation.type = ToolpathOperationType::SurfaceFinishing;
     operation.tool = tool;
-    operation.metadata["algorithm"] = effectiveParams.mode == EngravingMachiningMode::StockRoughingAndFinishing
-        ? kOpenCamLibStockEngravingAlgorithmId : kOpenCamLibSurfaceFinishingAlgorithmId;
+    operation.metadata["algorithm"] = finishingAlgorithm(effectiveParams);
     operation.metadata["machiningMode"] = effectiveParams.mode == EngravingMachiningMode::StockRoughingAndFinishing
         ? "stock-layered-envelope-then-finishing" : "finishing-only";
     operation.metadata["roughingLayers"] = std::to_string(metrics.roughingLayerCount);
     operation.metadata["roughingMoves"] = std::to_string(metrics.roughingMoveCount);
     // FeatureKind currently describes recognized holes/pockets only. Its
     // default field is unused here; operation.type is the authoritative kind.
-    operation.metadata["sourceScope"] = "complete-target-shape-not-recognized-feature";
+    operation.metadata["sourceScope"] = effectiveParams.region == FinishRegion::Whole ?
+        "complete-target-shape-not-recognized-feature" : "reachable-samples-in-selected-region";
     operation.metadata["quality"] = "sampled-candidate-reference-only";
     operation.metadata["allowanceMode"] = "local-positive-z";
     operation.metadata["collisionValidation"] = "sampled-midpoint-only-no-stock-fixture-holder";
     operation.metadata["warning"] = warning;
+    if (effectiveParams.region != FinishRegion::Whole) {
+        operation.metadata["machiningMode"] = finishingAlgorithm(effectiveParams);
+        operation.metadata["targetCuspHeight"] = std::to_string(effectiveParams.cuspHeight);
+        operation.metadata["slopeDegrees"] = std::to_string(effectiveParams.slopeDegrees);
+        operation.metadata["collisionValidation"] = "sampled-cutter-contact-no-fixture-or-holder-audit";
+        operation.metadata["warning"] += " Sampled reference toolpath; fixture and holder clearance require review.";
+    }
     operation.moves = moves;
     operation.primitives = primitives;
     program.operations.push_back(std::move(operation));

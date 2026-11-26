@@ -7,6 +7,7 @@
 #include <string>
 #include "Project.h"
 #include "Planning.h"
+#include "RegionalPlanning.h"
 #include "ProfileSimulationCache.h"
 #include "Progress.h"
 #include "Simulation.h"
@@ -177,7 +178,8 @@ struct RebuiltOperation
 
 RebuiltOperation rebuildFamily(MachiningJob &job, JobOperationKind kind, const StepIndexer &index,
                                const toolpath::HoleRapidPlanningContext &context,
-                               const std::string &stockPath, ProfileSimulationCache* cache = nullptr)
+                               const std::string &stockPath, ProfileSimulationCache* cache = nullptr,
+                               const RestStockWithPrefix& restStock = {})
 {
     reportStage("rebuilding");
     toolpath::ToolpathProgram program;
@@ -217,9 +219,9 @@ RebuiltOperation rebuildFamily(MachiningJob &job, JobOperationKind kind, const S
         break;
     }
     case JobOperationKind::SurfaceFinishing: {
-        const auto batch = SurfaceFinishingMachiningJobService().regenerate(job, index, nullptr, stockPath);
+        const auto batch = SurfaceFinishingMachiningJobService().regenerateWithPrefix(job, index, nullptr, stockPath, restStock);
         if (!job.currentFinishingResult())
-            throw std::runtime_error("雕刻工序重建或验证失败");
+            throw std::runtime_error("曲面工序重建失败：" + (batch.validation.issues.empty() ? batch.validation.summary() : batch.validation.issues.front().message));
         report = batch.validation;
         program = batch.toProgram();
         params = batch.effectiveParams;
@@ -414,7 +416,8 @@ ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &ind
                                        std::map<JobOperationKind, toolpath::ToolpathParams> &parameters,
                                        const std::string &stockPath, const ipw::IpwExecutionOptions &options,
                                        const oap::JsonObject &request, const toolpath::MoldSetupWorkFrames &frames,
-                                       bool checkFixtures, ProfileSimulationCache* cache)
+                                       bool checkFixtures, ProfileSimulationCache* cache, const RestStockWithPrefix& restStock = {},
+                                       const toolpath::SurfaceFinishingBatch* completedFinishing = nullptr)
 {
     std::set<JobOperationKind> kinds;
     for (const auto &operation : MachiningOperationService::operations(job.definition()))
@@ -426,7 +429,17 @@ ipw::IpwExecutionResult executeProject(MachiningJob &job, const StepIndexer &ind
     std::vector<RebuiltOperation> rebuiltForAudit;
     for (auto kind : kinds)
     {
-        auto rebuilt = rebuildFamily(job, kind, index, context, stockPath, cache);
+        // The rest-material grid has its own resolution. Only carry the
+        // validated paths into this temporary prefix, then simulate as usual.
+        if (kind == JobOperationKind::SurfaceFinishing && completedFinishing && !completedFinishing->operations.empty()) {
+            job.setFinishingResult(*completedFinishing, MachiningJobStorage::finishingExecutionFingerprint(job.definition()));
+            if (const auto* paths = job.currentFinishingResult()) {
+                parameters.emplace(kind, paths->effectiveParams);
+                continue;
+            }
+            job.clearFinishingResult();
+        }
+        auto rebuilt = rebuildFamily(job, kind, index, context, stockPath, cache, restStock);
         parameters.emplace(kind, rebuilt.params);
         if (auditedFamilies.contains(kind))
             rebuiltForAudit.push_back(std::move(rebuilt));
@@ -717,6 +730,52 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
             throw std::runtime_error("夹具引用无效：" + fixture.sourcePath);
     }
     const bool hasFixtures = !fixtureIds.empty();
+    // A rest operation always resolves stock from the full project's ordered
+    // prefix, including when the caller rebuilds just that one operation.
+    std::map<int, toolpath::RestMaterialQuery> prefixQueries;
+    RestStockWithPrefix restStock = [&](const SurfaceFinishingOperationDefinition& rest,
+                                      const toolpath::SurfaceFinishingBatch* completed) -> toolpath::RestMaterialQuery {
+        if (const auto found = prefixQueries.find(rest.sequence); found != prefixQueries.end())
+            return found->second;
+        auto prefix = job;
+        const auto ordered = MachiningOperationService::operations(def);
+        std::string last;
+        for (const auto& op : ordered)
+            if (op.enabled && op.sequence < rest.sequence) last = op.id;
+        const bool hasReference = std::any_of(def.finishingOperations.begin(), def.finishingOperations.end(),
+            [&](const auto& op) {
+                const auto* tool = job.toolControllerById(op.toolControllerId);
+                return op.enabled && op.sequence < rest.sequence && op.setupId == rest.setupId && tool &&
+                    (rest.parameters.previousFlat ?
+                        (op.parameters.region == toolpath::FinishRegion::Floor || op.parameters.region == toolpath::FinishRegion::Wall) :
+                        (op.parameters.region == toolpath::FinishRegion::Steep || op.parameters.region == toolpath::FinishRegion::Shallow ||
+                         op.parameters.region == toolpath::FinishRegion::Chamfer)) &&
+                    std::abs(tool->tool.diameter - rest.parameters.previousDiameter) < 1e-8;
+            });
+        if (last.empty() || !hasReference)
+            throw std::runtime_error("小刀清根缺少本装夹的参考刀具前序，请恢复工序顺序或重新规划");
+        selectPrefix(prefix.definition(), last);
+        ipw::IpwExecutionOptions options;
+        options.budgetEngravingByToolpath = options.budgetProfileByToolpath = options.useOrientedProfileDexel = true;
+        options.pocket.zMapResolution = std::max(0.01, rest.parameters.cuspHeight);
+        options.pocket.zMapMaxCellCount = 1000000;
+        options.hole = options.pocket;
+        std::map<JobOperationKind, toolpath::ToolpathParams> parameters;
+        auto simulated = executeProject(prefix, index, context, parameters, stockPath, options, request,
+                                        frames, false, &profileCache, restStock, completed);
+        auto grid = simulated.finalCheckpoint->dexelStock;
+        auto occupied = [grid](const gp_Pnt& contact, const gp_Vec& normal, double cusp) {
+            // Probe outside the target by more than the cell uncertainty.
+            const gp_Vec d(grid->origin(), contact.Translated(normal * (cusp + grid->resolution())));
+            double u = d.Dot(grid->uAxis()), v = d.Dot(grid->vAxis()), w = d.Dot(grid->wAxis());
+            if (u < grid->uMin() || u >= grid->uMax() || v < grid->vMin() || v >= grid->vMax()) return false;
+            auto column = grid->cellIntervalsView(int((u-grid->uMin())/grid->resolution()),
+                                                  int((v-grid->vMin())/grid->resolution()));
+            return std::any_of(column.begin(), column.end(), [&](const auto& band){return band.lower < w && w < band.upper;});
+        };
+        prefixQueries.emplace(rest.sequence, occupied);
+        return occupied;
+    };
     if (action == "fixture-audit")
     {
         std::vector<RebuiltOperation> rebuiltForAudit;
@@ -736,7 +795,11 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     if (action == "plan")
     {
         oap::JsonArray profilesWithoutDepth;
-        planFeature(job, request, model, index, library, frames, context.obstacleShape, profilesWithoutDepth);
+        if (request["strategy"] == "regional")
+            result.insert("finishingRegions", planRegionalFinishing(job, request, model, index, library, frames,
+                context.obstacleShape, restStock));
+        else
+            planFeature(job, request, model, index, library, frames, context.obstacleShape, profilesWithoutDepth);
         profileCache.store(job);
         if (!profilesWithoutDepth.empty())
             result.insert("profilesWithoutDepth", profilesWithoutDepth);
@@ -787,7 +850,7 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         std::map<JobOperationKind, toolpath::ToolpathParams> parameters;
         const auto simulation = executeProject(job, index, context, parameters, stockPath, options,
                                                request, frames, action == "export" && hasFixtures,
-                                               action == "export" ? nullptr : &profileCache);
+                                               action == "export" ? nullptr : &profileCache, restStock);
         if (action == "replay") {
             reportStage("building_replay");
             auto replay = replayResult(job, !through.empty(), quality);
@@ -822,7 +885,7 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     selectOperation(subset.pocketOperations, id);
     selectOperation(subset.profileOperations, id);
     selectOperation(subset.finishingOperations, id);
-    const auto rebuilt = rebuildFamily(selected, it->kind, index, context, stockPath);
+    const auto rebuilt = rebuildFamily(selected, it->kind, index, context, stockPath, nullptr, restStock);
     const auto &[program, params, report] = rebuilt;
     if (hasFixtures && !fixturesForSetup(def, it->setupId).empty())
     {

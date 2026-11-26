@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace oap::worker
 {
@@ -51,6 +52,30 @@ template <class Source> oap::JsonObject wireFeature(const char *kind, const Sour
         faces.append(id);
     return {{"kind", kind}, {"id", featureId(kind, source.rootFaceId, source.rootWireId)}, {"faces", faces}};
 }
+
+toolpath::ToolpathToolContext automaticEngravingTool(const tooling::ToolLibrary& library, double step, bool rough)
+{
+    toolpath::ToolpathToolContext best;
+    const auto preferred = rough ? tooling::ToolType::EndMill : tooling::ToolType::BallEndMill;
+    std::tuple<int, bool, double, double, int> bestRank;
+    for (const auto& assigned : library.assignedTools()) {
+        if (!tooling::hasSupportedMillingGeometry(assigned.tool)) continue;
+        auto tool = tooling::makeToolpathToolContext(assigned);
+        if (!tool.valid || tool.diameter < step || tool.cuttingEdgeLength < step ||
+            (rough && tool.cuttingEdgeLength < toolpath::SurfaceFinishingParams{}.maxStepDown) ||
+            tool.horizontalFeed <= 0 || tool.verticalFeed <= 0 || tool.spindleSpeed <= 0) continue;
+        const int kind = assigned.tool.type == preferred ? 0 : assigned.tool.type == tooling::ToolType::BullNose ? 1 : 2;
+        // Prefer a diameter covering two scan pitches within the preferred family.
+        const auto rank = std::tuple{kind, tool.diameter < 2 * step, std::abs(tool.diameter - 2 * step),
+                                     -tool.cuttingEdgeLength, tool.toolNumber};
+        if (!best.valid || rank < bestRank) {
+            bestRank = rank;
+            best = std::move(tool);
+        }
+    }
+    if (!best.valid) throw std::runtime_error("活动刀库没有满足扫描行距、刃长和切削参数的已分配雕刻铣刀");
+    return best;
+}
 } // namespace
 
 oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace)
@@ -80,14 +105,13 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     const bool stockRoughing = feature.starts_with("profile-") && request["strategy"] == "stock-rough";
     const auto stockOptions = request["stockRoughing"].toObject();
     const bool wholeSetup = stockRoughing && stockOptions["wholeSetup"].toBool(true);
-    if (automatic && (feature.starts_with("engrave-") ||
-                      (feature.starts_with("profile-") && request["strategy"] == "contour")))
+    if (automatic && feature.starts_with("profile-") && request["strategy"] == "contour")
         throw std::runtime_error("此策略需要指定铣刀");
     if (!automatic && (!bit || !slot || !tooling::hasSupportedMillingGeometry(*bit)))
         throw std::runtime_error("请选择有有效刀位的铣刀");
     if (stockRoughing && !automatic && bit->type != tooling::ToolType::EndMill)
         throw std::runtime_error("毛坯分层开粗需要平底立铣刀");
-    const auto tool =
+    auto tool =
         automatic ? toolpath::ToolpathToolContext{} : tooling::makeToolpathToolContext({*bit, *slot});
     const double step = request["step"].toDouble(1);
     if (!(step > 0 && (automatic || step <= bit->geometry.cuttingEdgeLength)))
@@ -98,6 +122,8 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     {
         reportStage("engraving");
         const bool allFaces = feature == "engrave-all";
+        const bool rough = request["strategy"] == "rough";
+        if (automatic) tool = automaticEngravingTool(library, step, rough);
         std::vector<toolpath::SurfaceFinishingResult> results;
         results.reserve(6);
         std::vector<SurfaceFinishingJobCaptureRequest> captures;
@@ -110,9 +136,9 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
             if (!frame || !frame->valid)
                 throw std::runtime_error("无效雕刻装夹");
             toolpath::SurfaceFinishingParams p;
-            p.cutterKind = bit->type == tooling::ToolType::BallEndMill ? toolpath::FinishingCutterKind::Ball
-                           : bit->type == tooling::ToolType::BullNose  ? toolpath::FinishingCutterKind::Bull
-                                                                       : toolpath::FinishingCutterKind::Flat;
+            p.cutterKind = tool.toolType == "ball_end_mill" ? toolpath::FinishingCutterKind::Ball
+                           : tool.toolType == "bull_nose"   ? toolpath::FinishingCutterKind::Bull
+                                                           : toolpath::FinishingCutterKind::Flat;
             p.diameter = tool.diameter;
             p.cuttingLength = tool.cuttingEdgeLength;
             p.cornerRadius = tool.cornerRadius;
@@ -135,7 +161,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
                 }
             }
             TopoDS_Shape stock;
-            if (request["strategy"].toString() == "rough")
+            if (rough)
             {
                 p.mode = toolpath::EngravingMachiningMode::StockRoughingAndFinishing;
                 stock = SurfaceFinishingMachiningJobService::buildPlanningStock(

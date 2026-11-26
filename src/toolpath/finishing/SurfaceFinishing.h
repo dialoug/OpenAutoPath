@@ -3,6 +3,9 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <memory>
+#include <gp_Vec.hxx>
 #include <string>
 #include <vector>
 
@@ -23,7 +26,15 @@ inline constexpr char kOpenCamLibStockEngravingAlgorithmId[] =
 enum class FinishingCutterKind { Ball, Flat, Bull };
 enum class EngravingMachiningMode { FinishOnly = 0, StockRoughingAndFinishing = 1 };
 
+enum class FinishRegion { Whole, Floor, Wall, Chamfer, Shallow, Steep, Rest };
+using RestMaterialQuery = std::function<bool(const gp_Pnt&, const gp_Vec&, double)>;
+
 struct SurfaceFinishingParams {
+    FinishRegion region = FinishRegion::Whole;
+    double cuspHeight = 0.02;
+    double slopeDegrees = 45;
+    double previousDiameter = 0;
+    bool previousFlat = false;
     EngravingMachiningMode mode = EngravingMachiningMode::FinishOnly;
     FinishingCutterKind cutterKind = FinishingCutterKind::Ball;
     double diameter = 6.0;
@@ -45,6 +56,8 @@ struct SurfaceFinishingParams {
 
 struct SurfaceFinishingMetrics {
     std::size_t projectionWorkerCount = 1;
+    bool reusedRegionalMesh = false;
+    std::size_t regionTriangles = 0;
     std::size_t triangleCount = 0;
     std::size_t sampleCount = 0; // Unique OCL queries, including midpoint verification.
     std::size_t scanLineCount = 0;
@@ -63,6 +76,7 @@ struct SurfaceFinishingMetrics {
 struct SurfaceFinishingResult {
     bool ok = false;
     bool cancelled = false;
+    bool emptyRegion = false;
     std::string error;
     std::string warning;
     SurfaceFinishingParams effectiveParams;
@@ -77,6 +91,28 @@ struct SurfaceFinishingResult {
         const ToolpathToolContext& tool = {}) const;
 };
 
+const char* finishingAlgorithm(const SurfaceFinishingParams& params);
+bool validRegionParameters(const SurfaceFinishingParams& params);
+struct RegionalToolCoverage {
+    std::size_t contacts = 0;
+    std::vector<std::size_t> reachable; // In input order, on the same contacts.
+};
+// Request-local cache for sequential operations on an unchanged BRep. Discard
+// it if the caller edits the underlying geometry in place.
+class RegionalFinishingCache {
+public:
+    RegionalFinishingCache();
+    ~RegionalFinishingCache();
+    RegionalToolCoverage compareBallTools(const TopoDS_Shape& target, const gp_Ax3& frame,
+        const std::vector<SurfaceFinishingParams>& candidates, const RestMaterialQuery& material = {});
+private:
+    friend class SurfaceFinishing;
+    struct Entry;
+    std::unique_ptr<Entry> entry;
+    Entry& prepare(const TopoDS_Shape&, const gp_Ax3&, const SurfaceFinishingParams&,
+                   const ToolpathGenerationControl*, SurfaceFinishingMetrics&);
+};
+
 class SurfaceFinishing {
 public:
     // All target faces participate in tool projection. Meshing uses a deep copy
@@ -89,7 +125,13 @@ public:
         const gp_Ax3& machiningFrame,
         const SurfaceFinishingParams& params,
         const ToolpathGenerationControl* control = nullptr,
-        const TopoDS_Shape* stock = nullptr) const;
+        const TopoDS_Shape* stock = nullptr,
+        const RestMaterialQuery& material = {}) const;
+    SurfaceFinishingResult generate(
+        const TopoDS_Shape& target, const gp_Ax3& machiningFrame,
+        const SurfaceFinishingParams& params, const ToolpathGenerationControl* control,
+        const TopoDS_Shape* stock, const RestMaterialQuery& material,
+        RegionalFinishingCache& cache) const;
 };
 
 } // namespace oap::toolpath

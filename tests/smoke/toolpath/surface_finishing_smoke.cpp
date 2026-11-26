@@ -10,6 +10,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -584,6 +585,126 @@ void stockLayeringAndFinishing()
         "finish-only compatibility or supplied-stock clearance changed");
 }
 
+TopoDS_Shape regionalCoupon()
+{
+    BRepBuilderAPI_MakePolygon section;
+    for (const gp_Pnt p : {gp_Pnt(-12,0,0),gp_Pnt(12,0,0),gp_Pnt(12,0,6),
+         gp_Pnt(6,0,6),gp_Pnt(2,0,5),gp_Pnt(0,0,1),gp_Pnt(-6,0,6),gp_Pnt(-11,0,6),gp_Pnt(-12,0,5)})
+        section.Add(p);
+    section.Close();
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(section.Wire()).Face(),gp_Vec(0,12,0)).Shape();
+}
+
+void regionalFinishing()
+{
+    const auto shape = regionalCoupon();
+    const gp_Ax3 frame;
+    RegionalFinishingCache cache;
+    ToolpathGenerationControl serial;
+    serial.tryAcquireParallelWorkers = [](std::size_t) { return 0u; };
+    serial.releaseParallelWorkers = [](std::size_t) {};
+    ToolpathParallelBudget budget(std::min<std::size_t>(3, toolpathHardwareParallelism() - 1));
+    ToolpathGenerationControl parallel;
+    parallel.tryAcquireParallelWorkers = [&](std::size_t n) { return budget.tryAcquire(n); };
+    parallel.releaseParallelWorkers = [&](std::size_t n) { budget.release(n); };
+    auto p = parameters();
+    p.cuspHeight = .05;
+    for (auto region : {FinishRegion::Floor, FinishRegion::Wall, FinishRegion::Chamfer,
+                        FinishRegion::Shallow, FinishRegion::Steep, FinishRegion::Rest}) {
+        p.region = region;
+        p.sampleSpacing = region == FinishRegion::Wall ? .01 : .04;
+        p.cutterKind = region == FinishRegion::Floor || region == FinishRegion::Wall
+            ? FinishingCutterKind::Flat : FinishingCutterKind::Ball;
+        if (region == FinishRegion::Rest) {
+            p.diameter = 2;
+            p.previousDiameter = 6;
+        }
+        std::vector<gp_Pnt> queries;
+        const auto expected = SurfaceFinishing().generate(shape, frame, p, &serial, nullptr,
+            [&](const gp_Pnt& point, const gp_Vec&, double) { queries.push_back(point); return true; });
+        std::size_t visited = 0;
+        const auto result = SurfaceFinishing().generate(shape, frame, p, &parallel, nullptr,
+            [&](const gp_Pnt& point, const gp_Vec&, double) {
+                require(visited < queries.size() && point.SquareDistance(queries[visited++]) == 0,
+                    "rest material query order changed");
+                return true;
+            }, cache);
+        structure(result);
+        require(expected.ok && visited == queries.size() && result.metrics.regionTriangles > 0 &&
+            result.metrics.reusedRegionalMesh == (region != FinishRegion::Floor), "incorrect regional reuse");
+        require(expected.metrics.projectionWorkerCount == 1 &&
+            result.metrics.projectionWorkerCount <= 1 + budget.capacity() &&
+            budget.available() == budget.capacity(), "regional projection exceeded or leaked its worker budget");
+        if (region == FinishRegion::Floor && budget.capacity() > 0)
+            require(result.metrics.projectionWorkerCount > 1, "regional projections stayed serial");
+        require(result.metrics.sampleCount == expected.metrics.sampleCount &&
+            result.metrics.segmentCount == expected.metrics.segmentCount && result.warning == expected.warning &&
+            result.moves.size() == expected.moves.size(), "regional projection changed coverage or path size");
+        for (std::size_t i = 0; i < result.moves.size(); ++i) {
+            const auto& a = result.moves[i];
+            const auto& b = expected.moves[i];
+            require(a.type == b.type && a.loopSequence == b.loopSequence && a.feed == b.feed &&
+                a.from.SquareDistance(b.from) == 0 && a.to.SquareDistance(b.to) == 0,
+                "regional projection changed the ordered path");
+        }
+        if (region == FinishRegion::Wall) {
+            require(result.metrics.sampleCount > 8192, "fixture did not cross a regional projection window");
+            auto limited = p;
+            limited.maxSamples = result.metrics.sampleCount - 1;
+            const auto failed = SurfaceFinishing().generate(shape, frame, limited, &parallel, nullptr, {}, cache);
+            require(!failed.ok && failed.moves.empty() && failed.error.find("sample budget") != std::string::npos &&
+                budget.available() == budget.capacity(), "regional sample exhaustion published a partial path");
+        }
+    }
+    const auto empty = SurfaceFinishing().generate(shape, frame, p, nullptr, nullptr,
+        [](const gp_Pnt&, const gp_Vec&, double) { return false; }, cache);
+    require(empty.emptyRegion && empty.moves.empty(), "clear IPW must suppress cleanup");
+    const auto noStock = cache.compareBallTools(shape, frame, {p},
+        [](const gp_Pnt&, const gp_Vec&, double) { return false; });
+    require(noStock.contacts == 0 && noStock.reachable == std::vector<std::size_t>{0},
+        "cleanup comparison counted removed material");
+    const auto withStock = cache.compareBallTools(shape, frame, {p},
+        [](const gp_Pnt&, const gp_Vec&, double) { return true; });
+    require(withStock.reachable[0] > 0 && withStock.reachable[0] < withStock.contacts,
+        "cleanup comparison failed to filter the reference tool footprint");
+    auto small = p;
+    small.region = FinishRegion::Steep;
+    small.previousDiameter = 0;
+    auto large = small;
+    large.diameter = 8;
+    auto shortTool = small;
+    shortTool.cuttingLength = small.diameter / 2;
+    const auto scores = cache.compareBallTools(shape, frame, {large, small, shortTool});
+    const auto reordered = cache.compareBallTools(shape, frame, {shortTool, large, small});
+    require(scores.contacts > 0 && scores.contacts == reordered.contacts &&
+        scores.reachable[1] > scores.reachable[0] && scores.reachable[1] > scores.reachable[2] &&
+        reordered.reachable == std::vector<std::size_t>{scores.reachable[2], scores.reachable[0], scores.reachable[1]},
+        "regional coverage did not distinguish diameter/flute length on identical contacts");
+    p.region = FinishRegion::Shallow;
+    p.previousDiameter = 0;
+    p.meshDeflection /= 2;
+    require(!SurfaceFinishing().generate(shape, frame, p, nullptr, nullptr, {}, cache).metrics.reusedRegionalMesh,
+        "changed tessellation tolerance reused old mesh");
+    const gp_Ax3 shifted(gp_Pnt(1, 2, 3), frame.Direction(), frame.XDirection());
+    require(!SurfaceFinishing().generate(shape, shifted, p, nullptr, nullptr, {}, cache).metrics.reusedRegionalMesh,
+        "changed machining frame reused old mesh");
+    const auto otherShape = slope();
+    const auto other = SurfaceFinishing().generate(otherShape, shifted, p, nullptr, nullptr, {}, cache);
+    require(other.ok && !other.metrics.reusedRegionalMesh, "changed part reused old mesh");
+    if (budget.capacity() > 0) {
+        bool projecting = false;
+        ToolpathGenerationControl cancel = parallel;
+        cancel.tryAcquireParallelWorkers = [&](std::size_t n) { projecting = true; return budget.tryAcquire(n); };
+        cancel.isCancellationRequested = [&] { return projecting; };
+        const auto stopped = SurfaceFinishing().generate(otherShape, shifted, p, &cancel, nullptr, {}, cache);
+        require(stopped.cancelled && stopped.moves.empty() && budget.available() == budget.capacity(),
+            "cancelled regional projection published a path or leaked workers");
+    }
+    p.maxTriangles = 1;
+    const auto capped = SurfaceFinishing().generate(otherShape, shifted, p, nullptr, nullptr, {}, cache);
+    require(!capped.ok && capped.moves.empty(), "triangle budget was bypassed");
+}
+
 void writeSamples(const std::filesystem::path& directory)
 {
     std::filesystem::create_directories(directory);
@@ -592,6 +713,7 @@ void writeSamples(const std::filesystem::path& directory)
         require(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone, "STEP transfer failed");
         require(writer.Write((directory / name).string().c_str()) == IFSelect_RetDone, "STEP write failed");
     };
+    write("finishing-regions.step", regionalCoupon());
     write("finishing-slope.step", slope());
     write("finishing-sphere.step", BRepPrimAPI_MakeSphere(10).Shape());
     write("finishing-block.step", BRepPrimAPI_MakeBox(30, 20, 8).Shape());
@@ -616,6 +738,7 @@ int main(int argc, char** argv)
             writeSamples(argv[2]);
             return 0;
         }
+        regionalFinishing();
         analyticPlanes();
         analyticSphere();
         frameAndExport();

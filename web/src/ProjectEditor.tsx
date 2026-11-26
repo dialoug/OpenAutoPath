@@ -370,7 +370,8 @@ export function ProjectEditor({
                   })
                 }
               />{" "}
-              {i + 1}. {families[family]}
+              {i + 1}. {family === "surface_finishing_operations" && op.parameters?.region ?
+                ["", "水平面清底", "直壁轮廓", "倒角精修", "缓坡平行精加工", "陡坡等高精加工", "IPW 小刀清根"][Number(op.parameters.region)] : families[family]}
             </label>
             <small>
               {op.setup_id} ·{" "}
@@ -379,7 +380,10 @@ export function ProjectEditor({
                   ?.tool.tool_name
               }
             </small>
-            {family === "surface_finishing_operations" && op.parameters && (
+            {family === "surface_finishing_operations" && op.parameters?.region && (
+              <small>目标残留高度 {Number(op.parameters.cusp_height)} mm · 陡缓分界 {Number(op.parameters.slope_degrees)}°</small>
+            )}
+            {family === "surface_finishing_operations" && op.parameters && !op.parameters.region && (
               <MachiningParameters
                 title="雕刻工艺参数"
                 values={op.parameters}

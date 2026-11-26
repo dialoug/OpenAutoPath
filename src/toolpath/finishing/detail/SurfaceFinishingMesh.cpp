@@ -11,6 +11,10 @@
 #endif
 
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
@@ -37,6 +41,43 @@ gp_Pnt localPoint(const gp_Pnt& point, const gp_Ax3& frame)
         std::abs(local.Y()) > 1.e9 || std::abs(local.Z()) > 1.e9)
         throw std::runtime_error("Target coordinates are non-finite or outside the supported range.");
     return local;
+}
+
+// A planar bevel candidate must be a narrow strip adjoining both a floor and
+// a wall along its long edges. An inclined plane alone is insufficient.
+FinishRegion analyticRegion(const TopoDS_Face& face, const gp_Ax3& frame,
+                            const TopTools_IndexedDataMapOfShapeListOfShape& adjacency)
+{
+    BRepAdaptor_Surface surface(face);
+    if (surface.GetType() == GeomAbs_Cylinder &&
+        surface.Cylinder().Axis().Direction().IsParallel(frame.Direction(), 1e-6))
+        return FinishRegion::Wall;
+    if (surface.GetType() != GeomAbs_Plane) return FinishRegion::Whole;
+    const double nz = std::abs(surface.Plane().Axis().Direction().Dot(frame.Direction()));
+    if (nz >= 1.0 - 1e-10) return FinishRegion::Floor;
+    if (nz <= 1e-8) return FinishRegion::Wall;
+    bool floor = false, wall = false;
+    double longest = 0, shortest = 1e100;
+    int count = 0;
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        const auto edge = TopoDS::Edge(e.Current());
+        BRepAdaptor_Curve curve(edge);
+        if (curve.GetType() != GeomAbs_Line) return FinishRegion::Whole;
+        ++count;
+        double length = curve.LastParameter() - curve.FirstParameter();
+        shortest = std::min(shortest, length);
+        longest = std::max(longest, length);
+        if (std::abs(curve.Line().Direction().Dot(frame.Direction())) > 1e-7) continue;
+        for (const auto& neighbor : adjacency.FindFromKey(edge)) {
+            if (neighbor.IsSame(face)) continue;
+            BRepAdaptor_Surface adjacent(TopoDS::Face(neighbor));
+            if (adjacent.GetType() != GeomAbs_Plane) continue;
+            double z = std::abs(adjacent.Plane().Axis().Direction().Dot(frame.Direction()));
+            floor |= z >= 1.0 - 1e-10;
+            wall |= z <= 1e-8;
+        }
+    }
+    return count == 4 && floor && wall && longest >= 3 * shortest ? FinishRegion::Chamfer : FinishRegion::Whole;
 }
 
 void includePoint(SurfaceMesh& mesh, const gp_Pnt& p)
@@ -133,10 +174,14 @@ void meshTarget(const TopoDS_Shape& target,
         Handle(Poly_Triangulation) mesh;
         gp_Trsf transform;
         bool reversed;
+        SurfaceMesh::FacePatch patch;
         Standard_Integer first, last;
     };
+    TopTools_IndexedDataMapOfShapeListOfShape adjacency;
+    if (params.region != FinishRegion::Whole)
+        TopExp::MapShapesAndAncestors(snapshot, TopAbs_EDGE, TopAbs_FACE, adjacency);
     std::vector<TriangleBlock> blocks;
-    std::size_t triangleCount = 0;
+    std::size_t triangleCount = 0, faceId = 0;
     for (TopExp_Explorer faces(snapshot, TopAbs_FACE); faces.More(); faces.Next()) {
         checkCancellation(control);
         const TopoDS_Face face = TopoDS::Face(faces.Current());
@@ -148,10 +193,12 @@ void meshTarget(const TopoDS_Shape& target,
         if (static_cast<std::size_t>(mesh->NbTriangles()) > params.maxTriangles - triangleCount)
             throw std::runtime_error("Engraving triangle budget exceeded; increase mesh deflection.");
         triangleCount += static_cast<std::size_t>(mesh->NbTriangles());
+        auto region = params.region == FinishRegion::Whole ? FinishRegion::Whole : analyticRegion(face, frame, adjacency);
+        const SurfaceMesh::FacePatch patch{region, faceId++};
         constexpr std::size_t blockSize = 1024;
         const auto count = static_cast<std::size_t>(mesh->NbTriangles());
         for (std::size_t begin = 0; begin < count; begin += blockSize)
-            blocks.push_back({mesh, location.Transformation(), face.Orientation() == TopAbs_REVERSED,
+            blocks.push_back({mesh, location.Transformation(), face.Orientation() == TopAbs_REVERSED, patch,
                 static_cast<Standard_Integer>(begin + 1), static_cast<Standard_Integer>(std::min(begin + blockSize, count))});
     }
     std::vector<SurfaceMesh> converted(blocks.size());
@@ -161,7 +208,7 @@ void meshTarget(const TopoDS_Shape& target,
     metrics.conversionWorkerCount = lease.parallelism();
     std::mutex cancellationMutex;
     toolpathParallelForWorkers(blocks.size(), lease.parallelism(), [&](std::size_t blockIndex) {
-        const auto& [mesh, transform, reversed, first, last] = blocks[blockIndex];
+        const auto& [mesh, transform, reversed, patch, first, last] = blocks[blockIndex];
         auto& part = converted[blockIndex];
         if (control && control->isCancellationRequested) {
             std::lock_guard<std::mutex> lock(cancellationMutex);
@@ -181,6 +228,7 @@ void meshTarget(const TopoDS_Shape& target,
             includePoint(part, r);
             if (gp_Vec(p, q).Crossed(gp_Vec(p, r)).SquareMagnitude() <= 1.e-24)
                 continue;
+            if (params.region != FinishRegion::Whole) part.faceRegions.push_back(patch);
             part.surface.addTriangle(ocl::Triangle(
                 ocl::Point(p.X(), p.Y(), p.Z()), ocl::Point(q.X(), q.Y(), q.Z()),
                 ocl::Point(r.X(), r.Y(), r.Z())));
@@ -193,6 +241,7 @@ void meshTarget(const TopoDS_Shape& target,
         if (part.surface.tris.empty()) continue;
         output.surface.bb.addPoint(part.surface.bb.minpt);
         output.surface.bb.addPoint(part.surface.bb.maxpt);
+        output.faceRegions.insert(output.faceRegions.end(), part.faceRegions.begin(), part.faceRegions.end());
         output.surface.tris.splice(output.surface.tris.end(), part.surface.tris);
     }
     if (output.surface.tris.empty())

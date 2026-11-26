@@ -63,6 +63,7 @@ list(APPEND OAP_PUBLIC_TARGET_HEADERS
     src/toolpath/pocket/simulation/fixedaxis/FixedAxisBRepStockSimulator.h
     src/toolpath/profile/geometry/ProfileRegion.h
     src/toolpath/profile/geometry/ProfileRegionBuilder.h
+    src/toolpath/profile/geometry/ProfileStockEnvelope.h
     src/toolpath/profile/planning/ProfileContour.h
     src/toolpath/profile/planning/ProfileDirectionPlanner.h
     src/toolpath/profile/program/ProfileProgramAdapter.h
