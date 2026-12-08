@@ -363,7 +363,7 @@ void clearOldPocketOperations(
 }
 
 void discardUnreferencedResources(
-    MachiningJobDefinition& definition)
+    MachiningJobDefinition& definition, bool preserveSetups)
 {
     std::unordered_set<std::string> retainedSetups;
     std::unordered_set<std::string> retainedControllers;
@@ -390,8 +390,8 @@ void discardUnreferencedResources(
         retainedSetups.insert(fixture.setupId);
     std::erase_if(
         definition.setups,
-        [&retainedSetups](const SetupDefinition& setup) {
-            return !retainedSetups.contains(setup.id);
+        [&](const SetupDefinition& setup) {
+            return !preserveSetups && !retainedSetups.contains(setup.id);
         });
     std::erase_if(
         definition.toolControllers,
@@ -425,7 +425,12 @@ bool PocketMachiningJobService::capture(
     // 捕获策略:在 Job 定义的副本上工作,先清空旧槽腔工序与参数,再按预览
     // 批次逐条创建定义;全部成功后才原子替换正式定义,避免半更新状态。
     MachiningJobDefinition candidate = job.definition();
-    if (!request.append)
+    const bool scoped = request.replaceSetup != MoldSetupFace::Unresolved;
+    const bool append = request.append || scoped;
+    if (scoped) {
+        if (const auto* setup = setupForFace(candidate, request.replaceSetup))
+            std::erase_if(candidate.pocketOperations, [&](const auto& op) { return op.setupId == setup->id; });
+    } else if (!append)
         clearOldPocketOperations(candidate);
     const auto firstNew = candidate.pocketOperations.size();
     candidate.schemaVersion = kMachiningJobSchemaVersion;
@@ -447,7 +452,7 @@ bool PocketMachiningJobService::capture(
         nextSequence =
             std::max(nextSequence, operation.sequence + 1);
     }
-    if (request.append) {
+    if (append) {
         for (const auto& op : candidate.pocketOperations)
             nextSequence = std::max(nextSequence, op.sequence + 1);
         for (const auto& op : candidate.finishingOperations)
@@ -473,8 +478,8 @@ bool PocketMachiningJobService::capture(
         const toolpath::ToolpathToolContext operationTool = generated.tool;
         const std::string toolHash =
             toolFingerprint(operationTool);
-        const auto uniqueId = request.append ? oap::randomUuid() : std::string{};
-        const std::string controllerId = request.append ? "tool-controller-pocket-" + uniqueId :
+        const auto uniqueId = append ? oap::randomUuid() : std::string{};
+        const std::string controllerId = append ? "tool-controller-pocket-" + uniqueId :
             "tool-controller-pocket-" +
             toolHash.substr(0, 12) + (request.toolLibraryId && request.toolLibraryId->empty() ? "-direct" : "");
         const bool controllerExists = std::any_of(
@@ -533,7 +538,7 @@ bool PocketMachiningJobService::capture(
             operation.target.geometryFingerprint.substr(0, 12) +
             "-t" + std::to_string(operationTool.toolNumber) +
             "-s" + std::to_string(nextSequence);
-        if (request.append) {
+        if (append) {
             operation.id = "pocket-operation-" + uniqueId;
             operation.parameters = *request.parameters;
         }
@@ -546,7 +551,7 @@ bool PocketMachiningJobService::capture(
         candidate.pocketOperations.push_back(
             std::move(operation));
     }
-    if (!request.append) {
+    if (!append) {
         std::stable_sort(
             candidate.profileOperations.begin(),
             candidate.profileOperations.end(),
@@ -562,8 +567,8 @@ bool PocketMachiningJobService::capture(
         std::stable_sort(candidate.finishingOperations.begin(), candidate.finishingOperations.end(),
             [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
         for (auto& operation : candidate.finishingOperations) operation.sequence = nextSequence++;
-        discardUnreferencedResources(candidate);
     }
+    if (!append || scoped) discardUnreferencedResources(candidate, scoped);
 
     toolpath::PocketToolpathBatch batch;
     batch.effectiveParams = *request.parameters;

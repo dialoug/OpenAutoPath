@@ -74,7 +74,7 @@ void saveDefinition(const MachiningJobDefinition &def)
 
 // Generated Web operations have one recognized hole and one physical hole.
 // Remap the batch-local indices before installing it into the project's global order.
-void appendGeneratedHole(MachiningJobDefinition &def, const std::string &file)
+void appendGeneratedHole(MachiningJobDefinition &def, const std::string &file, MoldSetupFace selected)
 {
     MachiningJob source;
     auto &add = source.definition();
@@ -111,7 +111,7 @@ void appendGeneratedHole(MachiningJobDefinition &def, const std::string &file)
     for (auto op : add.holeOperations)
     {
         const auto *setup = source.setupById(op.setupId);
-        if (!setup)
+        if (!setup || (selected != MoldSetupFace::Unresolved && setup->face != selected))
             throw std::runtime_error("工序缺少装夹定义");
         const auto existing = std::find_if(def.setups.begin(), def.setups.end(),
                                            [&](const auto &s) { return s.face == setup->face; });
@@ -490,6 +490,22 @@ void selectPrefix(MachiningJobDefinition &def, const std::string &last)
     trim(def.finishingOperations);
 }
 
+void selectSetupOperations(MachiningJob& job, MoldSetupFace face)
+{
+    if (face == MoldSetupFace::Unresolved) return;
+    const auto filter = [&](auto& operations) {
+        for (auto& op : operations) {
+            const auto* setup = job.setupById(op.setupId);
+            op.enabled = op.enabled && setup && setup->face == face;
+        }
+    };
+    auto& def = job.definition();
+    filter(def.holeOperations);
+    filter(def.profileOperations);
+    filter(def.pocketOperations);
+    filter(def.finishingOperations);
+}
+
 void confirmSetups(MachiningJob &job, toolpath::MoldSetupWorkFrames frames, const oap::JsonArray &ids)
 {
     auto &def = job.definition();
@@ -560,6 +576,11 @@ oap::JsonObject exportPrograms(const MachiningJob &job, toolpath::MoldSetupWorkF
         options.toolName = controller->tool.toolName;
         std::string error;
         auto params = parameters.at(op->kind);
+        if (op->kind == JobOperationKind::Profile) {
+            const auto& profiles = job.definition().profileOperations;
+            const auto profile = std::find_if(profiles.begin(), profiles.end(), [&](const auto& item) { return item.id == op->id; });
+            params = toolpath::bindPocketToolParameters(profile->parameters.value_or(job.definition().profileParameters), controller->tool);
+        }
         if (op->kind == JobOperationKind::Pocket)
         {
             const auto &pockets = job.definition().pocketOperations;
@@ -588,7 +609,7 @@ oap::JsonObject exportPrograms(const MachiningJob &job, toolpath::MoldSetupWorkF
     return {{"programCount", programs.size()}, {"ncErrors", ncErrors}};
 }
 
-oap::JsonObject planHoles(MachiningJob &job, const Model &model, const StepIndexer &index,
+oap::JsonObject planHoles(MachiningJob &job, MoldSetupFace selected, const Model &model, const StepIndexer &index,
                       const tooling::ToolLibrary &library, const toolpath::MoldSetupWorkFrames &frames,
                       const toolpath::HoleRapidPlanningContext &context)
 {
@@ -598,8 +619,10 @@ oap::JsonObject planHoles(MachiningJob &job, const Model &model, const StepIndex
     reportStage("recognizing_holes");
     const auto holes = FeatureRecognizer().recognizeHoleGeometries(model, index);
     reportStage("generating");
-    const auto inputs =
+    auto inputs =
         tooling::HoleMachiningInputMapper().resolve(holes.geometries, bounds, *context.moldFrame);
+    if (selected != MoldSetupFace::Unresolved)
+        std::erase_if(inputs, [&](const auto& hole) { return hole.setupFace != selected; });
     if (inputs.empty())
         throw std::runtime_error("没有可规划的孔");
     const auto generated =
@@ -616,7 +639,9 @@ oap::JsonObject planHoles(MachiningJob &job, const Model &model, const StepIndex
     capture.setupFrames = &frames;
     capture.toolLibraryId = library.id();
     std::string error;
-    if (!HoleMachiningJobService().capture(job, capture, &error))
+    if (selected != MoldSetupFace::Unresolved)
+        HoleMachiningJobService().replaceSetup(job, capture, selected);
+    else if (!HoleMachiningJobService().capture(job, capture, &error))
         throw std::runtime_error(error);
     const auto &coverage = generated.batch.coverage;
     oap::JsonArray issues;
@@ -664,6 +689,7 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
                            const std::filesystem::path &executable)
 {
     auto frames = modelFrames;
+    const auto selectedFace = requestedSetup(request, frames);
     manufacturing::MachiningJob job;
     const auto action = request["action"].toString();
     // Older servers authorize model-local cache files with cacheFaceBounds.
@@ -691,6 +717,8 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     if (def.part.sourceFingerprint != modelHash(request))
         throw std::runtime_error("项目引用的 STEP 指纹与当前模型不一致");
     recoverFixtureSetups(job, frames);
+    if (action == "project" && selectedFace != MoldSetupFace::Unresolved)
+        MachiningJobApplicationService::ensureSetup(def, static_cast<int>(selectedFace), selectedFace, &frames);
     // Keep imported collision references in portable project versions.
     const auto collisionScene = def.collisionScene;
     MachiningJobApplicationService::rebindLoadedSetups(def, frames);
@@ -730,19 +758,20 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
             throw std::runtime_error("夹具引用无效：" + fixture.sourcePath);
     }
     const bool hasFixtures = !fixtureIds.empty();
-    // A rest operation always resolves stock from the full project's ordered
-    // prefix, including when the caller rebuilds just that one operation.
+    // Rebuild the ordered stock prefix in the same scope as the requested paths.
     std::map<int, toolpath::RestMaterialQuery> prefixQueries;
     RestStockWithPrefix restStock = [&](const SurfaceFinishingOperationDefinition& rest,
                                       const toolpath::SurfaceFinishingBatch* completed) -> toolpath::RestMaterialQuery {
         if (const auto found = prefixQueries.find(rest.sequence); found != prefixQueries.end())
             return found->second;
         auto prefix = job;
-        const auto ordered = MachiningOperationService::operations(def);
+        selectSetupOperations(prefix, selectedFace);
+        const auto& prefixDef = prefix.definition();
+        const auto ordered = MachiningOperationService::operations(prefixDef);
         std::string last;
         for (const auto& op : ordered)
             if (op.enabled && op.sequence < rest.sequence) last = op.id;
-        const bool hasReference = std::any_of(def.finishingOperations.begin(), def.finishingOperations.end(),
+        const bool hasReference = std::any_of(prefixDef.finishingOperations.begin(), prefixDef.finishingOperations.end(),
             [&](const auto& op) {
                 const auto* tool = job.toolControllerById(op.toolControllerId);
                 return op.enabled && op.sequence < rest.sequence && op.setupId == rest.setupId && tool &&
@@ -778,6 +807,7 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
     };
     if (action == "fixture-audit")
     {
+        selectSetupOperations(job, selectedFace);
         std::vector<RebuiltOperation> rebuiltForAudit;
         for (const auto kind : fixtureAuditFamilies(def))
             rebuiltForAudit.push_back(rebuildFamily(job, kind, index, context, stockPath));
@@ -786,14 +816,18 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         return {{"fixtureChecks", audit.checks}};
     }
     if (request.contains("appendFile"))
-        appendGeneratedHole(def, request["appendFile"].toString());
+        appendGeneratedHole(def, request["appendFile"].toString(), selectedFace);
     if (action == "setups")
         confirmSetups(job, frames, request["confirmedSetups"].toArray());
     oap::JsonObject result;
     if (action == "holes")
-        result.insert("holeCoverage", planHoles(job, model, index, library, frames, context));
+        result.insert("holeCoverage", planHoles(job, selectedFace, model, index, library, frames, context));
     if (action == "plan")
     {
+        const auto feature = request["feature"].toString();
+        if (selectedFace != MoldSetupFace::Unresolved && feature.starts_with("engrave-") &&
+            feature != std::string("engrave-") + moldSetupFaceName(selectedFace))
+            throw std::runtime_error("雕刻区域与所选装夹方向不符");
         oap::JsonArray profilesWithoutDepth;
         if (request["strategy"] == "regional")
             result.insert("finishingRegions", planRegionalFinishing(job, request, model, index, library, frames,
@@ -814,6 +848,13 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
         return result;
     if (action == "simulate" || action == "replay" || action == "export")
     {
+        // The portable document above keeps every setup and its enabled flags.
+        selectSetupOperations(job, selectedFace);
+        if (selectedFace != MoldSetupFace::Unresolved) {
+            const auto operations = MachiningOperationService::operations(def);
+            if (std::none_of(operations.begin(), operations.end(), [](const auto& op) { return op.enabled; }))
+                throw std::runtime_error("当前装夹没有已启用的工序");
+        }
         const int quality = request["quality"].toInt(5);
         ipw::IpwExecutionOptions options;
         options.budgetEngravingByToolpath = true;
@@ -878,6 +919,8 @@ oap::JsonObject processProject(const oap::JsonObject &request, const StepIndexer
                                  [&](const auto &op) { return op.id == id && op.enabled; });
     if (it == operations.end())
         throw std::runtime_error("请选择已启用的工序");
+    if (selectedFace != MoldSetupFace::Unresolved && job.setupById(it->setupId)->face != selectedFace)
+        throw std::runtime_error("工序与所选装夹方向不符");
     // Regenerate an isolated copy; publish its updated pocket fingerprint in the complete project.
     auto selected = job;
     auto& subset = selected.definition();

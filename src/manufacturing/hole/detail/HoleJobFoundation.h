@@ -18,13 +18,6 @@ std::string controllerId(const toolpath::ToolpathToolContext& tool,
 std::string controllerKey(
     const toolpath::ToolpathToolContext& tool);
 
-
-std::string ensureSetup(
-    MachiningJobDefinition& definition,
-    int preferredIndex,
-    MoldSetupFace face,
-    const toolpath::MoldSetupWorkFrames* frames);
-
 void discardOldHoleResources(
     MachiningJobDefinition& definition);
 

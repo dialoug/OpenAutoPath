@@ -679,7 +679,7 @@ oap::JsonObject definitionToJson(const MachiningJobDefinition& value)
     oap::JsonArray profileOperations;
     for (const ProfileOperationDefinition& operation :
          value.profileOperations) {
-        profileOperations.append(oap::JsonObject{
+        oap::JsonObject record{
             {std::string("id"), fromUtf8(operation.id)},
             {std::string("setup_id"), fromUtf8(operation.setupId)},
             {std::string("tool_controller_id"),
@@ -714,7 +714,9 @@ oap::JsonObject definitionToJson(const MachiningJobDefinition& value)
             {std::string("state"), static_cast<int>(operation.state)},
             {std::string("input_fingerprint"),
              fromUtf8(operation.inputFingerprint)},
-        });
+        };
+        if (operation.parameters) record.insert("parameters", parametersToJson(*operation.parameters));
+        profileOperations.append(record);
     }
 
     return {
@@ -979,6 +981,8 @@ MachiningJobDefinition definitionFromJson(const oap::JsonObject& object)
     for (const oap::JsonValue& value : profileOperations) {
         const oap::JsonObject item = value.toObject();
         ProfileOperationDefinition operation;
+        if (item.contains("parameters"))
+            operation.parameters = parametersFromJson(item.value("parameters"));
         operation.id = toUtf8(item.value(std::string("id")));
         operation.setupId = toUtf8(item.value(std::string("setup_id")));
         operation.toolControllerId = toUtf8(
@@ -1207,6 +1211,10 @@ std::string validateCurrentShape(const oap::JsonObject& job)
     for (const oap::JsonValue& value :
          job.value(std::string("profile_operations")).toArray()) {
         const oap::JsonObject operation = value.toObject();
+        const auto params = operation.value("parameters");
+        if (!params.isUndefined() && (job.value("schema_version").toInt() < 16 ||
+                !params.isObject() || parametersToJson(parametersFromJson(params)) != params.toObject()))
+            return std::string("Invalid V16 profile operation parameters");
         if (!value.isObject() ||
             !operation.value(
                 std::string("rest_previous_tool_diameter")).isDouble() ||
@@ -1375,7 +1383,9 @@ std::string MachiningJobStorage::serializeDefinition(
         toolpath::ProfileMachiningMode::StockLayerRoughing;
     const bool regional = std::any_of(definition.finishingOperations.begin(), definition.finishingOperations.end(),
         [](const auto& op) { return op.parameters.region != toolpath::FinishRegion::Whole; });
-    const int fileVersion = regional ? 15 : stockRoughing ? 14 : (hasPocketOverrides ? 13 : 12);
+    const bool profileOverrides = std::any_of(definition.profileOperations.begin(), definition.profileOperations.end(),
+        [](const auto& op) { return op.parameters.has_value(); });
+    const int fileVersion = profileOverrides ? 16 : regional ? 15 : stockRoughing ? 14 : (hasPocketOverrides ? 13 : 12);
     job.insert(std::string("schema_version"), fileVersion);
     const oap::JsonObject root{
         {std::string("format"), kFormatId},

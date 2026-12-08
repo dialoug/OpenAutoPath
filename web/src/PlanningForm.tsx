@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Viewport, type Face } from "./Viewport";
 import { MillingToolPicker } from "./MillingToolPicker";
 export type CamFeature = {
+  setupDirection?: string;
+  setupFace?: number;
   id: string;
   kind: "pocket" | "profile" | "engrave";
   faces: string[];
@@ -102,7 +104,7 @@ export function PlanningForm({
                       setId(f.id);
                     }}
                   >
-                    {names[f.kind]} · {f.id}
+                    {names[f.kind]} · {f.kind === "engrave" ? f.setupDirection : f.id}
                   </button>
                 ))}
             </div>
@@ -118,10 +120,10 @@ export function PlanningForm({
             setId(e.target.value);
           }}
         >
-          <option value="">选择区域或雕刻方向</option>
+          <option value="">选择当前装夹的区域</option>
           {features.map((f) => (
             <option key={f.id} value={f.id}>
-              {names[f.kind]} · {f.id}
+              {names[f.kind]} · {f.kind === "engrave" ? f.setupDirection : f.id}
             </option>
           ))}
         </select>
@@ -194,7 +196,7 @@ export function PlanningControls({
               setTool("");
           }}
         >
-          {patterns[feature.kind].filter(([v]) => v !== "regional" || feature.id !== "engrave-all").map(([v, l]) => (
+          {patterns[feature.kind].map(([v, l]) => (
             <option value={v} key={v}>
               {l}
             </option>
@@ -229,7 +231,7 @@ export function PlanningControls({
             checked={all}
             onChange={(e) => setAll(e.target.checked)}
           />{" "}
-          重新规划全部{names[feature.kind]}区域
+          重新规划当前装夹的全部{names[feature.kind]}区域
         </label>
       )}
       {feature.kind === "engrave" ? (
@@ -303,15 +305,13 @@ export function PlanningControls({
           })
         }
       >
-        {regional ? "追加分区精加工工序" : stockRoughing ? "更新项目的外轮廓开粗工序" : all
-          ? "更新全部" + names[feature.kind] + "工序"
+        {regional ? "追加分区精加工工序" : stockRoughing ? "更新本装夹的外轮廓开粗工序" : all
+          ? "更新本装夹全部" + names[feature.kind] + "工序"
           : feature.kind === "engrave"
-            ? feature.id === "engrave-all"
-              ? "重新规划全部六面雕刻"
-              : "追加雕刻工序"
+            ? "追加雕刻工序"
             : feature.kind === "pocket"
               ? "追加槽腔工序"
-              : "更新项目的外轮廓工序"}
+              : "更新本装夹的外轮廓工序"}
         并保存新版本
       </button>
     </>

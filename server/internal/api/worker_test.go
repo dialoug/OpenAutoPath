@@ -221,6 +221,222 @@ func TestNativeCAMWorkflow(t *testing.T) {
 	projectURL := "/api/models/" + model.ID + "/projects"
 	blank := wait(call("POST", projectURL, strings.NewReader("{}"), 202), "done")
 	readProject := func(j jobs.Job) []byte { return call("GET", "/api/jobs/"+j.ID+"/files/project.oapjob", nil, 200) }
+	t.Run("STEP setup direction isolates machining and fixtures", func(t *testing.T) {
+		part, err := os.ReadFile(filepath.Join("..", "..", "..", "samples", "fixtures", "setup-direction-holes.step"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		coupon := wait(call("POST", "/api/models", bytes.NewReader(part), 202), "done")
+		url := "/api/models/" + coupon.ID
+		var found struct {
+			Holes    []struct{ ID, SetupDirection string }
+			Features []struct{ ID, Kind, SetupDirection string }
+		}
+		read := func(j jobs.Job, artifact string, out any) {
+			t.Helper()
+			if err := json.Unmarshal(call("GET", "/api/jobs/"+j.ID+"/files/"+artifact, nil, 200), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read(coupon, "result.json", &found)
+		holes := map[string]string{}
+		for _, h := range found.Holes {
+			holes[h.SetupDirection] = h.ID
+		}
+		if len(found.Holes) != 2 || holes["+Z"] == "" || holes["+X"] == "" {
+			t.Fatal(found)
+		}
+		side := func(d string) map[string]any { return map[string]any{"setupDirection": d} }
+		xFeatures := wait(call("POST", url+"/features", docRequest(nil, side("+X")), 202), "done")
+		read(xFeatures, "result.json", &found)
+		if len(found.Holes) != 1 || found.Holes[0].ID != holes["+X"] {
+			t.Fatal(found)
+		}
+		for _, feature := range found.Features {
+			if feature.SetupDirection != "+X" {
+				t.Fatal("feature from another side", feature)
+			}
+			if feature.Kind == "engrave" || feature.Kind == "profile" {
+				args := map[string]any{"setupDirection": "+Z", "feature": feature.ID,
+					"tool": "sim-v1-end_mill-d12", "step": 1}
+				rejected := wait(call("POST", url+"/projects/plan", docRequest(nil, args), 202), "failed")
+				if !strings.Contains(rejected.Error, "装夹方向") {
+					t.Fatal(rejected.Error)
+				}
+			}
+		}
+		call("POST", url+"/projects/holes", docRequest(nil, side("Z")), 400)
+		wrongHole := wait(call("POST", url+"/toolpaths", docRequest(nil, map[string]any{"setupDirection": "+X", "hole": holes["+Z"], "tool": toolID, "feed": 100, "rpm": 3000}), 202), "failed")
+		if !strings.Contains(wrongHole.Error, "孔入口") {
+			t.Fatal(wrongHole.Error)
+		}
+		type setup struct {
+			ID   string
+			Axis struct{ X, Y, Z float64 } `json:"z_axis"`
+		}
+		type operation struct {
+			ID    string
+			Setup string `json:"setup_id"`
+		}
+		type project struct {
+			Job struct {
+				Setups []setup
+				Holes  []operation `json:"hole_operations"`
+			}
+		}
+		plan := func(doc []byte, d string) jobs.Job {
+			return wait(call("POST", url+"/projects/holes", docRequest(doc, side(d)), 202), "done")
+		}
+		// Fixture frames must be available before the first operation.
+		blank := wait(call("POST", url+"/projects", docRequest(nil, side("+X")), 202), "done")
+		var initial project
+		read(blank, "project.oapjob", &initial)
+		if len(initial.Job.Setups) != 1 || initial.Job.Setups[0].Axis.X != 1 {
+			t.Fatal(initial)
+		}
+		x := plan(readProject(blank), "+X")
+		var first project
+		read(x, "project.oapjob", &first)
+		z := plan(readProject(x), "+Z")
+		again := plan(readProject(z), "+Z")
+		var final project
+		read(again, "project.oapjob", &final)
+		if len(first.Job.Holes) == 0 || len(final.Job.Setups) != 2 || len(final.Job.Holes) != 2*len(first.Job.Holes) {
+			t.Fatal(final)
+		}
+		ids := map[string]bool{}
+		for _, op := range final.Job.Holes {
+			ids[op.ID] = true
+		}
+		for _, op := range first.Job.Holes {
+			if !ids[op.ID] || op.Setup != initial.Job.Setups[0].ID {
+				t.Fatal("changed other setup", op, final)
+			}
+		}
+		for _, op := range final.Job.Holes {
+			wait(call("POST", url+"/projects/rebuild", docRequest(readProject(again), map[string]any{"operation": op.ID}), 202), "done")
+		}
+		wrongRebuild := wait(call("POST", url+"/projects/rebuild", docRequest(readProject(again), map[string]any{"operation": first.Job.Holes[0].ID, "setupDirection": "+Z"}), 202), "failed")
+		if !strings.Contains(wrongRebuild.Error, "装夹方向") {
+			t.Fatal(wrongRebuild.Error)
+		}
+		confirmedX := wait(call("POST", url+"/projects/setups", docRequest(readProject(again), map[string]any{"confirmedSetups": []string{initial.Job.Setups[0].ID}}), 202), "done")
+		exportX := wait(call("POST", url+"/projects/export", docRequest(readProject(confirmedX), side("+X")), 202), "done")
+		var programs []struct {
+			Setup      string
+			Operations []string
+		}
+		read(exportX, "programs.json", &programs)
+		if len(programs) == 0 {
+			t.Fatal("missing setup NC")
+		}
+		for _, program := range programs {
+			if program.Setup != initial.Job.Setups[0].ID || len(program.Operations) == 0 {
+				t.Fatal(program)
+			}
+		}
+		for _, action := range []string{"simulate", "replay"} {
+			scope := side("+X")
+			scope["quality"] = 2
+			j := wait(call("POST", url+"/projects/"+action, docRequest(readProject(again), scope), 202), "done")
+			var full project
+			read(j, "project.oapjob", &full)
+			if len(full.Job.Holes) != len(final.Job.Holes) {
+				t.Fatal("partial document persisted", action)
+			}
+			if action == "simulate" {
+				var output struct{ Operations int }
+				read(j, "result.json", &output)
+				if output.Operations != len(first.Job.Holes) {
+					t.Fatal(output)
+				}
+			}
+		}
+		wait(call("POST", url+"/projects/holes", docRequest(readProject(again), side("-X")), 202), "failed")
+		var bound map[string]any
+		read(again, "project.oapjob", &bound)
+		bound["job"].(map[string]any)["collision_scene"] = map[string]any{"confirmed": false, "models": []any{
+			map[string]any{"instance_id": "x-fixture", "setup_id": initial.Job.Setups[0].ID, "source_path": "fixture.step",
+				"source_fingerprint": coupon.SourceHash, "role": 1, "translation": map[string]int{"x": 500, "y": 500, "z": 500},
+				"rotation_deg": map[string]int{"x": 0, "y": 0, "z": 90}},
+		}}
+		binding, err := json.Marshal(bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, direction := range []string{"+Z", "+X"} {
+			audit := wait(call("POST", url+"/projects/fixtures/check", docRequest(binding, side(direction)), 202), "done")
+			var result struct {
+				FixtureChecks []struct{ SetupID, Status string }
+			}
+			read(audit, "result.json", &result)
+			if direction == "+Z" && len(result.FixtureChecks) != 0 || direction == "+X" && len(result.FixtureChecks) != len(first.Job.Holes) {
+				t.Fatalf("%s fixture report: %+v", direction, result)
+			}
+			for _, check := range result.FixtureChecks {
+				if check.SetupID != initial.Job.Setups[0].ID || check.Status != "clear" {
+					t.Fatal(check)
+				}
+			}
+		}
+
+		t.Run("profile parameters and empty fixture setup survive planning another side", func(t *testing.T) {
+			read(coupon, "result.json", &found)
+			profiles := map[string]string{}
+			for _, feature := range found.Features {
+				if feature.Kind == "profile" {
+					profiles[feature.SetupDirection] = feature.ID
+				}
+			}
+			empty := wait(call("POST", url+"/projects", docRequest(nil, side("-Y")), 202), "done")
+			var document map[string]any
+			read(empty, "project.oapjob", &document)
+			stock := document["job"].(map[string]any)["stock"].(map[string]any)
+			stock["margin_x"], stock["margin_y"], stock["margin_z"] = 10, 10, 10
+			doc, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var first json.RawMessage
+			var latest struct {
+				Job struct {
+					Setups   []setup
+					Profiles []json.RawMessage `json:"profile_operations"`
+				}
+			}
+			for i, direction := range []string{"+X", "+Z"} {
+				args := map[string]any{"setupDirection": direction, "feature": profiles[direction],
+					"strategy": "stock-rough", "tool": "sim-v1-end_mill-d12", "step": i + 1,
+					"stockRoughing": map[string]any{"wholeSetup": true, "sideAllowance": 0.2, "floorAllowance": 0.2, "localMargin": 3}}
+				next := wait(call("POST", url+"/projects/plan", docRequest(doc, args), 202), "done")
+				doc = readProject(next)
+				read(next, "project.oapjob", &latest)
+				if len(latest.Job.Profiles) != i+1 || len(latest.Job.Setups) != i+2 {
+					t.Fatal(latest.Job.Setups, len(latest.Job.Profiles))
+				}
+				if i == 0 {
+					first = bytes.Clone(latest.Job.Profiles[0])
+				}
+			}
+			if !bytes.Equal(first, latest.Job.Profiles[0]) {
+				t.Fatal("replaced other setup's profile")
+			}
+			for i, raw := range latest.Job.Profiles {
+				var op struct {
+					ID         string
+					Parameters struct {
+						Depth struct {
+							Step float64 `json:"step_down"`
+						}
+					}
+				}
+				if json.Unmarshal(raw, &op) != nil || op.Parameters.Depth.Step != float64(i+1) {
+					t.Fatal(string(raw))
+				}
+				wait(call("POST", url+"/projects/rebuild", docRequest(doc, map[string]any{"operation": op.ID}), 202), "done")
+			}
+		})
+	})
 	joined := wait(call("POST", projectURL, docRequest(readProject(blank), map[string]any{"appendId": generated.ID}), 202), "done")
 	project := readProject(joined)
 	var saved struct {

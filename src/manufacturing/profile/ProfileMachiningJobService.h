@@ -23,6 +23,7 @@ struct ProfileJobCaptureRequest {
     const toolpath::ToolpathParams* parameters = nullptr;
     const toolpath::MoldSetupWorkFrames* setupFrames = nullptr;
     std::optional<std::string> toolLibraryId;
+    MoldSetupFace replaceSetup = MoldSetupFace::Unresolved;
 };
 
 // Profile Job 桥接：持久化 root outer-wire 稳定引用，并在重新打开零件后

@@ -3,6 +3,8 @@
 #include "manufacturing/job/MachiningJobApplicationService.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <optional>
 #include <utility>
 
@@ -103,6 +105,44 @@ std::size_t markUnconfirmedOperations(
 }
 
 } // namespace
+
+std::string MachiningJobApplicationService::ensureSetup(
+    MachiningJobDefinition& definition, int preferredIndex, MoldSetupFace face,
+    const toolpath::MoldSetupWorkFrames* frames)
+{
+    std::array<bool, 6> used{};
+    for (const auto& setup : definition.setups) {
+        if (setup.face == face) return setup.id;
+        if (setup.setupIndex >= 0 && setup.setupIndex < static_cast<int>(used.size()))
+            used[setup.setupIndex] = true;
+    }
+    if (preferredIndex < 0 || preferredIndex >= static_cast<int>(used.size()) || used[preferredIndex]) {
+        const auto free = std::find(used.begin(), used.end(), false);
+        if (free == used.end()) return {};
+        preferredIndex = static_cast<int>(free - used.begin());
+    }
+
+    SetupDefinition setup;
+    setup.setupIndex = preferredIndex;
+    setup.face = face;
+    setup.id = "setup-" + std::to_string(preferredIndex + 1) + "-";
+    for (const char c : std::string(moldSetupFaceName(face))) {
+        if (c == '+') setup.id += "pos";
+        else if (c == '-') setup.id += "neg";
+        else setup.id += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const auto* frame = frames ? frames->forFace(face) : nullptr;
+    if (frame && frame->valid) {
+        applyFrame(setup, *frame);
+        if (frame->confirmed) {
+            setup.confirmation.confirmed = true;
+            setup.confirmation.confirmedInputFingerprint =
+                MachiningJobStorage::setupConfirmationFingerprint(definition, setup);
+        }
+    }
+    definition.setups.push_back(std::move(setup));
+    return definition.setups.back().id;
+}
 
 SetupSynchronizationReport MachiningJobApplicationService::captureSetups(
     MachiningJobDefinition& definition,

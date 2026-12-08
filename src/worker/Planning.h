@@ -11,7 +11,11 @@ namespace oap::worker
 {
 ThreeAxisWireTraceUseCaseResult traceRegions(const Model &model, const StepIndexer &index,
                                              const std::vector<RecognizedHoleGeometry> &holes);
-oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace);
+std::string setupDirection(const toolpath::MoldSetupWorkFrames&, MoldSetupFace);
+MoldSetupFace requestedSetup(const oap::JsonObject&, const toolpath::MoldSetupWorkFrames&);
+std::string faceDirection(const TopoDS_Face&);
+oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace, const StepIndexer&,
+                               const toolpath::MoldSetupWorkFrames&);
 void planFeature(manufacturing::MachiningJob &job, const oap::JsonObject &request, const Model &model,
                  const StepIndexer &index, const tooling::ToolLibrary &library,
                  const toolpath::MoldSetupWorkFrames &frames, const TopoDS_Shape &part,

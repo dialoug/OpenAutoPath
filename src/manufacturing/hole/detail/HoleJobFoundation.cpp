@@ -69,20 +69,6 @@ std::string geometryFingerprint(const toolpath::HoleMachiningInput& hole)
     return sha256(source.str());
 }
 
-// 装夹 ID：setup-<index>-<face>（正负号转 pos/neg，其余小写），跨保存稳定。
-std::string setupId(int setupIndex, MoldSetupFace face)
-{
-    std::ostringstream value;
-    value << "setup-" << setupIndex + 1 << '-';
-    for (const char* p = moldSetupFaceName(face); *p != '\0'; ++p) {
-        if (*p == '+') value << "pos";
-        else if (*p == '-') value << "neg";
-        else value << static_cast<char>(std::tolower(
-            static_cast<unsigned char>(*p)));
-    }
-    return value.str();
-}
-
 // 刀具控制器 ID：t<刀号>（无刀号用回退序号）+ 参数指纹前 12 位，
 // 同一刀具参数跨捕获保持同一 ID。
 std::string controllerId(const toolpath::ToolpathToolContext& tool,
@@ -106,82 +92,6 @@ std::string controllerKey(
     const toolpath::ToolpathToolContext& tool)
 {
     return sha256(toolpath::toolpathToolContextKey(tool));
-}
-
-// 手工孔段占位刀具控制器：仅取参数集中的直径/转速/进给等，valid=false 表示未入刀库。
-
-
-// 构造一个装夹定义：优先从六面工作框取坐标与确认；确认时写入输入指纹。
-SetupDefinition makeSetup(
-    int index, MoldSetupFace face,
-    const toolpath::MoldSetupWorkFrames* frames,
-    const std::string& partFingerprint)
-{
-    SetupDefinition result;
-    result.id = setupId(index, face);
-    result.setupIndex = index;
-    result.face = face;
-    const toolpath::MoldFaceSetupWorkFrame* frame =
-        frames ? frames->forFace(face) : nullptr;
-    if (frame && frame->valid) {
-        result.workOffset = frame->workOffset;
-        result.origin = toJobVector(frame->setupWorkFrame.Location());
-        result.xAxis = toJobVector(frame->setupWorkFrame.XDirection());
-        result.yAxis = toJobVector(frame->setupWorkFrame.YDirection());
-        result.zAxis = toJobVector(frame->setupWorkFrame.Direction());
-        result.valid = true;
-        result.requiresPhysicalReclamp = frame->requiresPhysicalReclamp;
-        result.axisMapping = frame->axisMapping;
-        result.operatorInstruction = frame->operatorInstruction;
-        result.confirmation.confirmed = frame->confirmed;
-    }
-    if (result.confirmation.confirmed) {
-        PartDefinition part;
-        part.sourceFingerprint = partFingerprint;
-        result.confirmation.confirmedInputFingerprint =
-            MachiningJobStorage::setupInputFingerprint(part, result)
-                ;
-    }
-    return result;
-}
-
-// 保证定义中存在指定面的装夹：已有则复用；否则分配未占用的 0..5 索引新建。
-std::string ensureSetup(
-    MachiningJobDefinition& definition,
-    int preferredIndex,
-    MoldSetupFace face,
-    const toolpath::MoldSetupWorkFrames* frames)
-{
-    const auto sameFace = std::find_if(
-        definition.setups.begin(), definition.setups.end(),
-        [face](const SetupDefinition& setup) {
-            return setup.face == face;
-        });
-    if (sameFace != definition.setups.end())
-        return sameFace->id;
-
-    std::set<int> used;
-    for (const SetupDefinition& setup : definition.setups)
-        used.insert(setup.setupIndex);
-    int setupIndex = preferredIndex;
-    if (setupIndex < 0 || setupIndex >= 6 ||
-        used.contains(setupIndex)) {
-        setupIndex = -1;
-        for (int candidate = 0; candidate < 6; ++candidate) {
-            if (!used.contains(candidate)) {
-                setupIndex = candidate;
-                break;
-            }
-        }
-    }
-    if (setupIndex < 0)
-        return {};
-    SetupDefinition setup = makeSetup(
-        setupIndex, face, frames,
-        definition.part.sourceFingerprint);
-    const std::string id = setup.id;
-    definition.setups.push_back(std::move(setup));
-    return id;
 }
 
 // 清空旧孔工序，保留其他工序与夹具仍引用的资源。

@@ -17,6 +17,10 @@ components:
       required: true
       schema: {type: string, pattern: '^[0-9a-f]{32}$'}
   schemas:
+    SetupDirection:
+      type: string
+      enum: ["+Z", "-Z", "+X", "-X", "+Y", "-Y"]
+      description: Outward spindle direction in the original STEP coordinate system.
     Job:
       type: object
       required: [id, modelId, action, state]
@@ -26,7 +30,9 @@ components:
         sourceHash: {type: string, description: SHA-256 of the uploaded STEP}
         action: {enum: [analyze, features, generate, library, project, plan, rebuild, simulate, replay, holes, stock, setups, export]}
         state: {enum: [queued, running, done, cancelled, failed]}
+        setupDirection: {$ref: '#/components/schemas/SetupDirection'}
         stage: {type: string}
+        hole: {type: string, description: Selected feature ID for a generated single-hole result.}
         error: {type: string}
         name: {type: string}
         created: {type: string, format: date-time}
@@ -69,6 +75,7 @@ paths:
               additionalProperties: false
               required: [hole, tool, feed, rpm]
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 hole: {type: string, description: Hole ID from this model version}
                 tool: {type: string, description: Assigned tool ID from the selected library}
                 libraryId: {type: string, description: Saved library version ID}
@@ -117,6 +124,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
                 appendId: {type: string}
       responses:
@@ -133,7 +141,11 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, additionalProperties: false}
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
         '404': {description: Model unavailable in this session}
@@ -155,6 +167,7 @@ paths:
                 - {required: [autoTool], properties: {autoTool: {const: true}}}
                 - {required: [regionalFinish], properties: {strategy: {const: regional}, regionalFinish: {required: [tools]}}}
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
                 autoTool: {type: boolean, description: Select eligible cutters from the active library}
                 feature: {type: string}
@@ -200,6 +213,7 @@ paths:
                 document: {type: object}
                 operation: {type: string}
                 tool: {type: string, description: Optional replacement milling cutter for this pocket operation}
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 libraryId: {type: string, description: Saved version supplying the replacement cutter}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
@@ -219,6 +233,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
                 libraryId: {type: string}
       responses:
@@ -283,6 +298,7 @@ paths:
               additionalProperties: false
               required: [document]
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
@@ -304,6 +320,7 @@ paths:
               additionalProperties: false
               required: [document]
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
@@ -324,6 +341,7 @@ paths:
               additionalProperties: false
               required: [document]
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
                 operation: {type: string, description: Stop after this enabled operation}
                 quality: {type: integer, minimum: 1, maximum: 10, default: 5, description: Desktop IPW simulation and mesh quality level}
@@ -347,6 +365,7 @@ paths:
               additionalProperties: false
               required: [document]
               properties:
+                setupDirection: {$ref: '#/components/schemas/SetupDirection'}
                 document: {type: object}
                 operation: {type: string, description: Replay only this enabled operation using stock left by its predecessors}
                 quality: {type: integer, minimum: 1, maximum: 10, default: 5, description: Desktop IPW simulation and mesh quality level}

@@ -32,7 +32,7 @@ inline constexpr int kMinimumSupportedMachiningJobSchemaVersion = 1;
 // V12 preserves layered engraving inputs; older executables must not silently
 // regenerate a stock-removal operation as finish-only.
 // V13 persists independent pocket parameters. Earlier readers must reject these jobs.
-inline constexpr int kMachiningJobSchemaVersion = 15;
+inline constexpr int kMachiningJobSchemaVersion = 16;
 
 // 与 OCCT gp_Pnt/gp_Dir 互转的稳定 XYZ 表示，用于 JSON 持久化与指纹计算。
 struct JobVector3 {
@@ -246,6 +246,7 @@ struct ProfileOperationDefinition {
     int sequence = 0;
     JobOperationState state = JobOperationState::Planned;
     std::string inputFingerprint;
+    std::optional<toolpath::ToolpathParams> parameters;
 };
 
 // Job 可序列化定义（聚合根的持久化部分）：保存重建刀路所需全部稳定值，

@@ -812,9 +812,10 @@ std::vector<std::string> MachiningJob::validationErrors() const
             operation.target.axisLabel == "X" ||
             operation.target.axisLabel == "Y" ||
             operation.target.axisLabel == "Z";
-        if (m_definition.profileParameters.profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
+        const auto& settings = operation.parameters ? *operation.parameters : m_definition.profileParameters;
+        if (settings.profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
             const auto* cutter = toolControllerById(operation.toolControllerId);
-            const auto& profile = m_definition.profileParameters.profile;
+            const auto& profile = settings.profile;
             if (!std::isfinite(profile.floorAllowance) || profile.floorAllowance < 0 ||
                 !std::isfinite(profile.localMargin) || profile.localMargin < 0 ||
                 !std::isfinite(profile.roughingAllowance) || profile.roughingAllowance < 0)
@@ -822,8 +823,7 @@ std::vector<std::string> MachiningJob::validationErrors() const
             if (m_definition.stock.sourceKind == StockSourceKind::StepModel && m_definition.stock.sourceFingerprint.empty())
                 errors.emplace_back("Stock profile roughing requires the planning stock fingerprint: " + operation.id);
             if (!cutter || cutter->tool.toolType != "end_mill" || cutter->tool.cornerRadius != 0 ||
-                operation.finishPass || m_definition.profileParameters.profile.finishPass ||
-                !m_definition.profileParameters.depth.useFeatureDepth)
+                operation.finishPass || settings.profile.finishPass || !settings.depth.useFeatureDepth)
                 errors.emplace_back("Stock profile roughing requires a flat end mill and rough-only layers: " + operation.id);
         }
         const bool emptyFaceId = std::any_of(

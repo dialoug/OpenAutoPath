@@ -34,6 +34,7 @@ struct HoleJobCaptureRequest {
 // 从定义恢复选刀计划，以及加载后重建运行期刀路。不持有状态，可复用。
 class HoleMachiningJobService {
 public:
+    void replaceSetup(MachiningJob& job, const HoleJobCaptureRequest& request, MoldSetupFace face) const;
     MachiningJob capture(const HoleJobCaptureRequest& request) const;
 
     // 在已有混合 Job 上原子安装新孔定义，保留槽腔结果和可复用 IPW 前缀。

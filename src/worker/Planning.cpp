@@ -18,6 +18,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <tuple>
+#include "analysis/SurfaceClassify.h"
 
 namespace oap::worker
 {
@@ -40,17 +41,27 @@ ThreeAxisWireTraceUseCaseResult traceRegions(const Model &model, const StepIndex
 
 namespace
 {
+const char* direction(const gp_Dir& axis)
+{
+    if (std::abs(axis.Z()) > .999999) return axis.Z() > 0 ? "+Z" : "-Z";
+    if (std::abs(axis.X()) > .999999) return axis.X() > 0 ? "+X" : "-X";
+    if (std::abs(axis.Y()) > .999999) return axis.Y() > 0 ? "+Y" : "-Y";
+    return "";
+}
+
 std::string featureId(const char *kind, const std::string &face, const std::string &wire)
 {
     return std::string(kind) + "-" + face + "-" + wire;
 }
 
-template <class Source> oap::JsonObject wireFeature(const char *kind, const Source &source)
+template <class Source> oap::JsonObject wireFeature(const char *kind, const Source &source, const StepIndexer& index)
 {
     oap::JsonArray faces;
     for (const auto &id : source.sourceFaceIds)
         faces.append(id);
-    return {{"kind", kind}, {"id", featureId(kind, source.rootFaceId, source.rootWireId)}, {"faces", faces}};
+    const auto* root = index.faceForId(source.rootFaceId);
+    return {{"kind", kind}, {"id", featureId(kind, source.rootFaceId, source.rootWireId)}, {"faces", faces},
+            {"setupDirection", root ? faceDirection(*root) : ""}};
 }
 
 toolpath::ToolpathToolContext automaticEngravingTool(const tooling::ToolLibrary& library, double step, bool rough)
@@ -78,17 +89,45 @@ toolpath::ToolpathToolContext automaticEngravingTool(const tooling::ToolLibrary&
 }
 } // namespace
 
-oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace)
+std::string faceDirection(const TopoDS_Face& face)
+{
+    gp_Pln plane;
+    if (!effectivePlane(face, plane)) return {};
+    auto normal = plane.Axis().Direction();
+    if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+    return direction(normal);
+}
+
+std::string setupDirection(const toolpath::MoldSetupWorkFrames& frames, MoldSetupFace face)
+{
+    const auto* setup = frames.forFace(face);
+    return setup && setup->valid ? direction(setup->setupWorkFrame.Direction()) : "";
+}
+
+MoldSetupFace requestedSetup(const oap::JsonObject& request, const toolpath::MoldSetupWorkFrames& frames)
+{
+    if (!request.contains("setupDirection")) return MoldSetupFace::Unresolved;
+    const auto name = request["setupDirection"].toString();
+    for (int i = 0; !name.empty() && i < 6; ++i) {
+        const auto face = static_cast<MoldSetupFace>(i);
+        if (setupDirection(frames, face) == name) return face;
+    }
+    throw std::runtime_error("无效的 STEP 装夹方向");
+}
+
+oap::JsonArray planningFeatures(const ThreeAxisWireTraceUseCaseResult &trace, const StepIndexer& index,
+                               const toolpath::MoldSetupWorkFrames& frames)
 {
     oap::JsonArray features;
     for (const auto &s : trace.pocketSources)
-        features.append(wireFeature("pocket", s));
+        features.append(wireFeature("pocket", s, index));
     for (const auto &s : trace.profileSources)
-        features.append(wireFeature("profile", s));
+        features.append(wireFeature("profile", s, index));
     for (const auto f : {MoldSetupFace::PositiveZ, MoldSetupFace::NegativeZ, MoldSetupFace::PositiveX,
                          MoldSetupFace::NegativeX, MoldSetupFace::PositiveY, MoldSetupFace::NegativeY})
         features.append(oap::JsonObject{{"kind", "engrave"},
                                     {"id", std::string("engrave-") + moldSetupFaceName(f)},
+                                    {"setupDirection", setupDirection(frames, f)}, {"setupFace", static_cast<int>(f)},
                                     {"faces", oap::JsonArray{}}});
     return features;
 }
@@ -98,6 +137,12 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
                  const TopoDS_Shape &part, oap::JsonArray &profilesWithoutDepth)
 {
     const auto feature = request["feature"].toString();
+    const auto selected = requestedSetup(request, frames);
+    const bool scoped = selected != MoldSetupFace::Unresolved;
+    const auto inSetup = [&](const auto& source) {
+        const auto* root = index.faceForId(source.rootFaceId);
+        return !scoped || (root && faceDirection(*root) == request["setupDirection"].toString());
+    };
     const auto toolId = request["tool"].toString();
     const auto *bit = library.toolById(toolId);
     const auto *slot = library.slotForTool(toolId);
@@ -206,6 +251,9 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     const auto capturePocket = [&](const std::vector<toolpath::PocketRegion> &regions,
                                    const std::vector<PocketTargetReference> &sources) {
         auto p = job.definition().pocketParameters;
+        if (scoped && std::any_of(regions.begin(), regions.end(), [&](const auto& region) {
+                return classifyMoldSetupFace(frame, gp_Vec(region.openDir)) != selected;
+            })) throw std::runtime_error("槽腔开口与所选装夹方向不符");
         p.depth.stepDown = step;
         const auto strategy = request["strategy"].toString();
         if (strategy == "zigzag")
@@ -231,6 +279,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         PocketJobCaptureRequest capture{&planned.batch.operations, &targets, &planned.batch.effectiveParams,
                                         &frames, libraryId};
         capture.append = feature != "pocket-all";
+        if (!capture.append) capture.replaceSetup = selected;
         if (!PocketMachiningJobService().capture(job, capture, &error))
             throw std::runtime_error(error);
     };
@@ -258,6 +307,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     std::vector<PocketTargetReference> pocketTargets;
     for (const auto &s : trace.pocketSources)
     {
+        if (!inSetup(s)) continue;
         if (feature != "pocket-all" && feature != featureId("pocket", s.rootFaceId, s.rootWireId))
             continue;
         toolpath::RootInnerWirePocketSource source{s.kind,
@@ -292,8 +342,11 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
     });
     if (stockRoughing && seed == trace.profileSources.end())
         throw std::runtime_error("请选择一个外轮廓来确定开粗装夹");
+    if (seed != trace.profileSources.end() && !inSetup(*seed))
+        throw std::runtime_error("外轮廓与所选装夹方向不符");
     for (const auto &s : trace.profileSources)
     {
+        if (!inSetup(s)) continue;
         const auto id = featureId("profile", s.rootFaceId, s.rootWireId);
         if (wholeSetup ? (s.axisLabel != seed->axisLabel || s.normalDirection != seed->normalDirection)
                        : (feature != "profile-all" && feature != id))
@@ -410,6 +463,7 @@ void planFeature(MachiningJob &job, const oap::JsonObject &request, const Model 
         }
         ProfileJobCaptureRequest capture{&planned.batch.operations, &targets, &planned.batch.effectiveParams,
                                          &frames, libraryId};
+        capture.replaceSetup = selected;
         if (!ProfileMachiningJobService().capture(job, capture, &error))
             throw std::runtime_error(error);
         return;

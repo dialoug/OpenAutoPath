@@ -4,6 +4,9 @@
 #include <string>
 #include "manufacturing/hole/HoleMachiningJobService.h"
 #include <utility>
+#include <map>
+#include <stdexcept>
+#include "manufacturing/job/MachiningOperationService.h"
 #include "manufacturing/job/MachiningJobStorage.h"
 
 #include "manufacturing/hole/detail/HoleJobTypes.h"
@@ -15,6 +18,66 @@
 
 namespace oap::manufacturing {
 using namespace hole_job_detail;
+
+void HoleMachiningJobService::replaceSetup(MachiningJob& job, const HoleJobCaptureRequest& request,
+                                          MoldSetupFace face) const
+{
+    if (!request.inputs || !request.generated || !request.automaticSelection || face == MoldSetupFace::Unresolved)
+        throw std::invalid_argument("scoped hole capture requires a resolved setup, inputs and toolpath");
+    auto def = job.definition();
+    std::erase_if(def.holeOperations, [&](const auto& op) { return operationSetupFace(def, op) == face; });
+    // Retained targets can cover several source segments of one physical hole.
+    // Compact both index spaces before appending the selected setup's new inputs.
+    std::map<int,int> sources, physical;
+    std::vector<toolpath::HoleMachiningInput> inputs;
+    auto retain = [&](int index) {
+        auto [it, added] = sources.emplace(index, static_cast<int>(inputs.size()));
+        if (added) inputs.push_back(def.recognizedHoles.at(index));
+        return it->second;
+    };
+    for (auto& op : def.holeOperations) {
+        for (auto& t : op.targets) {
+            t.sourceHoleIndex = retain(t.sourceHoleIndex);
+            for (auto& index : t.coveredSourceHoleIndices) index = retain(index);
+            t.physicalHoleIndex = physical.emplace(t.physicalHoleIndex, static_cast<int>(physical.size())).first->second;
+        }
+        op.inputFingerprint = operationFingerprint(def, op);
+    }
+    const auto retained = def.holeOperations.size();
+    const auto ordered = MachiningOperationService::operations(def);
+    int sequence = ordered.empty() ? 0 : ordered.back().sequence + 1;
+    auto plan = *request.automaticSelection;
+    for (auto& batch : plan.batches) {
+        if (batch.setupFace != face) throw std::runtime_error("孔刀路与所选装夹方向不符");
+        for (auto& task : batch.tasks) {
+            task.sourceHoleIndex += inputs.size();
+            task.physicalHoleIndex += physical.size();
+            for (auto& index : task.coveredSourceHoleIndices) index += inputs.size();
+        }
+    }
+    inputs.insert(inputs.end(), request.inputs->begin(), request.inputs->end());
+    def.recognizedHoles = std::move(inputs);
+    def.recognizedPhysicalHoleCount = static_cast<int>(physical.size()) + plan.physicalHoleCount;
+    def.algorithmId = request.generated->algorithmId;
+    auto scoped = request;
+    scoped.automaticSelection = &plan;
+    addAutomaticDefinitions(def, scoped, generatedState(*request.generated));
+    for (std::size_t i = retained; i < def.holeOperations.size(); ++i) {
+        auto& op = def.holeOperations[i];
+        op.id = "hole-operation-" + oap::randomUuid();
+        op.sequence = sequence++;
+        op.inputFingerprint = operationFingerprint(def, op);
+        const auto setup = std::find_if(def.setups.begin(), def.setups.end(),
+            [&](const auto& s) { return s.id == op.setupId; });
+        if (setup == def.setups.end() || !setup->confirmation.confirmed) op.state = JobOperationState::NeedsReview;
+    }
+    MachiningJob checked;
+    checked.definition() = std::move(def);
+    const auto errors = checked.validationErrors();
+    if (!errors.empty()) throw std::runtime_error(errors.front());
+    job.definition() = std::move(checked.definition());
+    job.clearHoleResult();
+}
 
 // 并原子安装到既有 Job（保留槽腔结果与可复用的 IPW 前缀）。
 

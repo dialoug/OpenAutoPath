@@ -1259,3 +1259,9 @@ footer,
     right: 8px;
   }
 }
+.setupSelector {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+  font-weight: 600;
+}

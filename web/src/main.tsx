@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   CircleDot,
@@ -29,6 +29,7 @@ import {
   type PlanOptions,
 } from "./PlanningForm";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { SetupSelector } from "./SetupSelector";
 import {
   assignedTools,
   artifact,
@@ -52,6 +53,7 @@ type Recognition = {
   }[];
 };
 type Hole = {
+  setupDirection: string;
   kind?: string;
   id: string;
   diameter: number;
@@ -142,7 +144,11 @@ function App() {
   const [error, setError] = useState("");
   const [planCancelled, setPlanCancelled] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [features, setFeatures] = useState<CamFeature[]>([]);
+  const [allFeatures, setFeatures] = useState<CamFeature[]>([]);
+  const [setupDirection, setSetupDirection] = useState("+Z");
+  const [floorDirections, setFloorDirections] = useState<Record<string,string>>({});
+  const features = useMemo(() => allFeatures.filter(f => f.setupDirection === setupDirection), [allFeatures, setupDirection]);
+  const setupFace = features.find(f => f.kind === "engrave")?.setupFace;
   const [mode, setMode] = useState<"hole" | CamFeature["kind"]>("hole");
   const [recognition, setRecognition] = useState<Recognition | null>(null);
   const [colorFeatures, setColorFeatures] = useState(false);
@@ -159,10 +165,9 @@ function App() {
   const regionNames = { pocket: "槽腔", profile: "外轮廓", engrave: "雕刻" };
   const regionLabel = mode === "hole" ? "孔" : regionNames[mode];
   const regions = features.filter((f) => f.kind === mode);
-  if (mode === "engrave" && regions.length === 6)
-    regions.push({ id: "engrave-all", kind: "engrave", faces: [] });
   const region = regions.find((f) => f.id === regionID) || regions[0];
-  const [holes, setHoles] = useState<Hole[]>([]);
+  const [allHoles, setHoles] = useState<Hole[]>([]);
+  const holes = useMemo(() => allHoles.filter(h => h.setupDirection === setupDirection), [allHoles, setupDirection]);
   const [selected, select] = useState("");
   const [tools, setTools] = useState<Tool[]>([]);
   const [tool, setTool] = useState("");
@@ -236,13 +241,25 @@ function App() {
   const replayVisible = inspector === "results" ? replay : null;
   const [review, setReview] = useState<Review | null>(null);
   useEffect(() => {
-    if (!review || review.operation || !holes.length) return;
+    if (!review || review.operation || !holes.some(h => h.id === review.hole)) return;
     select(review.hole);
     setTool(review.toolId);
     setFeed(review.feed);
     setRPM(review.rpm);
   }, [review, holes]);
-  const hole = holes.find((h) => h.id === selected);
+  const hole = holes.find((h) => h.id === selected) ?? holes[0];
+  function changeSetup(direction: string) {
+    if (direction === setupDirection) return;
+    setSetupDirection(direction);
+    localStorage.setItem("cam.setupDirection." + model, direction);
+    localStorage.removeItem("cam.job");
+    setSaved(""); setOpenedJob(""); setJob(null);
+    select(""); setRegionID(""); setManual(""); setFloor(""); setPath([]); setReview(null);
+    setReplay(null); setShowStock(false); setInspector("settings");
+    const first = allHoles.find(h => h.setupDirection === direction);
+    const match = (library ? libraryTools : tools).find(t => t.type === "drill" && first && Math.abs(t.diameter-first.diameter) < .001);
+    setTool(match?.id ?? "");
+  }
   const trackedJob = job?.id === saved ? job : null;
   const readingResult = trackedJob?.state === "done" && openedJob !== saved;
   const active = busy || Boolean(saved && !trackedJob) || isPending(trackedJob) || readingResult;
@@ -362,6 +379,9 @@ function App() {
   }, [saved]);
   useEffect(() => {
     if (!model) return;
+    const direction = localStorage.getItem("cam.setupDirection." + model) || "+Z";
+    setSetupDirection(direction);
+    setFeatures([]); setHoles([]); setFloorDirections({});
     let live = true;
     const controller = new AbortController();
     setFeatureState("loading");
@@ -383,35 +403,26 @@ function App() {
           setTools(result.tools);
           setHoles(result.holes);
           setFaces(mesh);
-          select(result.holes[0]?.id || "");
-          const match =
-            !localStorage.getItem("cam.library") &&
-            result.tools.find(
-              (t: Tool) =>
-                t.type === "drill" &&
-                Math.abs(t.diameter - result.holes[0]?.diameter) < 0.001,
-            );
-          setTool(match?.id || "");
           let regions = result;
           if (
             !Array.isArray(result.features) ||
-            !result.recognition ||
+            !result.floorDirections ||
             (result.featureError && retryFeatures > 0)
           ) {
             const signal = controller.signal;
             const previous =
               retryFeatures === 0 &&
               (await json<Job[]>("/api/workspace", { signal })).find(
-                (j) => j.action === "features" && j.modelId === model,
+                (j) => j.action === "features" && !j.setupDirection && j.modelId === model && j.state === "done",
               );
             const cached =
               previous &&
-              (await json<{ recognition?: Recognition }>(
+              (await json<{ floorDirections?: Record<string,string> }>(
                 artifact(previous.id, "result.json"),
                 { signal },
               ));
             const job =
-              (previous && cached && cached.recognition && previous) ||
+              (previous && cached && cached.floorDirections && previous) ||
               (await submit(
                 "/api/models/" + model + "/features",
                 {},
@@ -424,6 +435,12 @@ function App() {
             }>(artifact(job.id, "result.json"), { signal });
           }
           if (!live) return;
+          const first = (regions.holes as Hole[]).find(h => h.setupDirection === direction);
+          const match = !localStorage.getItem("cam.library") && result.tools.find((t: Tool) =>
+            t.type === "drill" && first && Math.abs(t.diameter - first.diameter) < .001);
+          setTool(match?.id || "");
+          setFloorDirections(regions.floorDirections);
+          setHoles(regions.holes);
           setFeatures(regions.features);
           setRecognition(regions.recognition ?? null);
           setFeatureState(regions.featureError ? "error" : "ready");
@@ -488,15 +505,15 @@ function App() {
         : undefined;
       if (
         !options &&
-        document?.job.hole_operations.length &&
-        !window.confirm("按当前刀库重新规划项目中全部孔工序？")
+        document?.job.hole_operations.some(op => document.job.setups.find(s => s.id === op.setup_id)?.face === setupFace) &&
+        !window.confirm("重新规划 " + setupDirection + " 装夹的孔工序？")
       )
         return;
       const planned = await submit(
         "/api/models/" +
           model +
           (options ? "/projects/plan" : "/projects/holes"),
-        { document, libraryId: library, ...options },
+        { document, setupDirection, libraryId: library, ...options },
         signal,
         setPlanningJob,
       );
@@ -529,6 +546,7 @@ function App() {
             document,
             operation,
             completedMoves,
+            setupDirection: job.setupDirection,
             quality:
               action === "simulate" &&
               completedMoves !== undefined &&
@@ -570,7 +588,8 @@ function App() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            hole: selected,
+            hole: hole?.id,
+            setupDirection,
             tool,
             feed,
             rpm,
@@ -619,11 +638,8 @@ function App() {
         }))
       : regions.map((f, i) => ({
           id: f.id,
-          label:
-            f.id === "engrave-all"
-              ? "全部六面装夹"
-              : regionLabel + " " + (i + 1),
-          detail: f.id.replace(/^(pocket|profile|engrave)-/, ""),
+          label: regionLabel + " " + (i + 1),
+          detail: f.kind === "engrave" ? f.setupDirection : f.id.replace(/^(pocket|profile)-/, ""),
         }));
   return (
     <>
@@ -737,6 +753,7 @@ function App() {
                 </h2>
               </div>
               <div className="explorerScroll">
+                <SetupSelector value={setupDirection} disabled={!model || active || loadingFeatures} onChange={changeSetup} />
                 <h3 className="groupLabel">加工类型</h3>
                 <div
                   role="group"
@@ -764,7 +781,7 @@ function App() {
                     {mode === "hole"
                       ? "孔段"
                       : mode === "engrave"
-                        ? "装夹方向"
+                        ? "雕刻区域"
                         : "识别区域"}
                   </h3>
                   <span>{currentMode.count}</span>
@@ -808,7 +825,7 @@ function App() {
                 </div>
                 {recognition && (
                   <details className="setupRow">
-                    <summary>三轴识别明细</summary>
+                    <summary>{setupDirection} 装夹识别明细</summary>
                     <label>
                       <input
                         type="checkbox"
@@ -817,16 +834,7 @@ function App() {
                       />{" "}
                       按特征着色
                     </label>
-                    <p>孔壁（绿） · 槽腔（橙） · 外轮廓（蓝） · 通结构（紫）</p>
-                    <p>
-                      通结构面 {recognition.throughFaces.join("、") || "无"}
-                    </p>
-                    {recognition.axes.map((a) => (
-                      <p key={a.axis}>
-                        {a.axis} · 根面 {a.roots} · 盲槽 {a.slots} · 盲腔{" "}
-                        {a.pockets} · 跟踪面 {a.faces}
-                      </p>
-                    ))}
+                    <p>孔壁（绿） · 槽腔（橙） · 外轮廓（蓝）</p>
                   </details>
                 )}
               </div>
@@ -881,10 +889,6 @@ function App() {
                             f.kind === "pocket" ? 0xe8af60 : 0x82a9ce,
                           ]),
                         ),
-                        ...(recognition?.throughFaces || []).map((id) => [
-                          id,
-                          0xc89cbe,
-                        ]),
                         ...holes.flatMap((h) =>
                           h.faces.map((id) => [id, 0x59b29d]),
                         ),
@@ -909,7 +913,7 @@ function App() {
                   if (showStock || replayVisible) return;
                   if (mode === "pocket" && manual) {
                     setInspector("settings");
-                    setFloor(id);
+                    if (floorDirections[id] === setupDirection) setFloor(id);
                     return;
                   }
                   if (mode !== "hole") {
@@ -1056,7 +1060,7 @@ function App() {
                       disabled={!holes.length || active}
                       onClick={() => void plan()}
                     >
-                      按刀库自动规划全部孔
+                      自动规划 {setupDirection} 装夹的全部孔
                     </button>
                   </>
                 ) : (
@@ -1090,7 +1094,7 @@ function App() {
                             onChange={(e) => setFloor(e.target.value)}
                           >
                             <option value="">点击模型底面或选择面号</option>
-                            {faces.map((f) => (
+                            {faces.filter(f => floorDirections[f.id] === setupDirection).map((f) => (
                               <option key={f.id}>{f.id}</option>
                             ))}
                           </select>
@@ -1377,6 +1381,10 @@ function App() {
           quality={quality}
           qualityPicker={qualityPicker}
           model={model}
+          setupDirection={setupDirection}
+          holes={holes}
+          setupFace={setupFace}
+          changeSetup={changeSetup}
           features={features}
           faces={faces}
           cutters={library ? libraryTools : tools}

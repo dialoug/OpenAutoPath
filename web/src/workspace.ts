@@ -1,4 +1,6 @@
 export type Job = {
+  hole?: string;
+  setupDirection?: string;
   files?: string[];
   id: string;
   name?: string;
@@ -143,6 +145,7 @@ export type Definition = Record<Family, Op[]> & {
   post: { program_name: string; coolant: boolean };
   setups: {
     id: string;
+    face: number;
     work_offset: number;
     origin: Vector;
     x_axis: Vector;

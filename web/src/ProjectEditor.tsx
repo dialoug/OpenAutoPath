@@ -7,6 +7,9 @@ import { MachiningParameters } from "./MachiningParameters";
 import { MillingToolPicker } from "./MillingToolPicker";
 type Props = {
   view: "operations" | "setup";
+  setupDirection: string;
+  setupFace?: number;
+  createSetup: () => void;
   cutters: Cutter[];
   value: Project;
   change: (doc: Project) => void;
@@ -23,6 +26,9 @@ type Props = {
 export function ProjectEditor({
   value,
   view,
+  setupDirection,
+  setupFace,
+  createSetup,
   change,
   generated,
   cutters,
@@ -97,8 +103,10 @@ export function ProjectEditor({
     if (index >= 0) changeFixture(index, (fixture) => { fixture.translation = translation; });
   }
   const fixtureRows = (def.collision_scene?.models ?? []).map((fixture, index) => ({ fixture, index }));
+  const setups = def.setups.filter(s => s.face === setupFace);
   const ordered = (Object.keys(families) as Family[])
     .flatMap((family) => def[family].map((op) => ({ family, op })))
+    .filter(({op}) => setups.some(s => s.id === op.setup_id))
     .sort((a, b) => a.op.sequence - b.op.sequence);
   function move(i: number, j: number) {
     if (!ordered[j]) return;
@@ -199,7 +207,7 @@ export function ProjectEditor({
             </label>
           ))}
         </div>
-        {def.setups.length === 0 && <p>添加加工工序后，可在对应装夹下绑定夹具。</p>}
+        {!setups.length && <button disabled={setupFace === undefined} onClick={createSetup}>建立 {setupDirection} 装夹并设置夹具</button>}
         {(def.setups.length > 0 || fixtureRows.length > 0) && (
           <section>
             <h3>装夹与工件坐标</h3>
@@ -209,13 +217,13 @@ export function ProjectEditor({
                 <button type="button" onClick={() => removeFixture(index)}>移除历史引用</button>
               </div>
             ))}
-            {def.setups.map((s) => {
+            {setups.map((s) => {
               const fixtures = fixtureRows.filter(({ fixture }) => fixture.setup_id === s.id);
               const draft = fixtureDraft?.setup_id === s.id ? fixtureDraft : null;
               const previewFixtures = fixtures.map(({ fixture }) => fixture);
               if (draft) previewFixtures.push(draft);
               return (
-              <details key={s.id} className="setupRow">
+              <details key={s.id} className="setupRow" open>
                 <summary>
                   {s.work_offset ? "G" + (53 + s.work_offset) : "未分配坐标"} ·{" "}
                   {s.id} · {s.confirmation.confirmed ? "已确认" : "待确认"}
@@ -314,7 +322,7 @@ export function ProjectEditor({
           </section>
         )}
         <details className="setupRow">
-          <summary>项目工艺参数</summary>
+          <summary>全项目默认工艺参数</summary>
           {(
             [
               "hole_parameters",
@@ -351,7 +359,7 @@ export function ProjectEditor({
         </details>
       </section>
       <section hidden={view !== "operations"}>
-        <h3>工序顺序 · {ordered.length}</h3>
+        <h3>{setupDirection} 装夹工序 · {ordered.length}</h3>
         {!ordered.length && (
           <p className="emptyNote">
             尚未添加工序。可在下方规划加工区域，或加入已生成的孔加工。
@@ -396,6 +404,18 @@ export function ProjectEditor({
                 }
               />
             )}
+            {family === "profile_operations" && op.parameters && ["depth", "profile"].map((group) => (
+              <MachiningParameters
+                key={group}
+                title={group === "depth" ? "本工序深度与安全高度" : "本工序外轮廓参数"}
+                values={op.parameters![group]}
+                change={(values) => edit((d) => {
+                  const item = d.profile_operations.find(o => o.id === op.id)!;
+                  Object.assign(item.parameters![group], values);
+                  item.state = 1;
+                })}
+              />
+            ))}
             {family === "pocket_operations" && (
               <>
                 <p>
@@ -512,15 +532,15 @@ export function ProjectEditor({
                 ))}
               </select>
             </label>
-            <button disabled={!appendID} onClick={() => append(appendID)}>
+            <button disabled={!generated.some(j => j.id === appendID)} onClick={() => append(appendID)}>
               加入项目并保存
             </button>
           </div>
         )}
-        {def.tool_controllers.length > 0 && (
+        {ordered.length > 0 && (
           <details>
-            <summary>项目刀具快照</summary>
-            {def.tool_controllers.map((c, i) => (
+            <summary>{setupDirection} 装夹刀具快照</summary>
+            {def.tool_controllers.filter(c => ordered.some(({op}) => op.tool_controller_id === c.id)).map(c => (
               <section key={c.id}>
                 <h4>{c.tool.tool_name}</h4>
                 <div className="docGrid">
@@ -540,12 +560,18 @@ export function ProjectEditor({
                         value={c.tool[k]}
                         onChange={(e) =>
                           edit((d) => {
-                            d.tool_controllers[i].tool[k] = +e.target.value;
-                            for (const f of Object.keys(families) as Family[])
-                              for (const o of d[f])
-                                if (o.tool_controller_id === c.id) {
-                                  o.state = 1;
-                                }
+                            const uses = (Object.keys(families) as Family[]).flatMap(f => d[f])
+                              .filter(op => op.tool_controller_id === c.id);
+                            let target = d.tool_controllers.find(item => item.id === c.id)!;
+                            if (uses.some(op => !setups.some(s => s.id === op.setup_id))) {
+                              target = { ...structuredClone(target), id: "tool-controller-" + crypto.randomUUID() };
+                              d.tool_controllers.push(target);
+                            }
+                            target.tool[k] = +e.target.value;
+                            for (const op of uses.filter(op => setups.some(s => s.id === op.setup_id))) {
+                              op.tool_controller_id = target.id;
+                              op.state = 1;
+                            }
                           })
                         }
                       />

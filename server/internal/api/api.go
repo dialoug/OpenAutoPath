@@ -29,6 +29,14 @@ func validRegionalTools(options *jobs.RegionalFinishOptions, automatic bool, sin
 	return singleTool == "" && t != nil && (t.Flat != "" || t.Ball != "") && options.Rest == (t.Rest != "")
 }
 
+func validSetupDirection(direction string) bool {
+	switch direction {
+	case "", "+X", "-X", "+Y", "-Y", "+Z", "-Z":
+		return true
+	}
+	return false
+}
+
 func Handler(manager *jobs.Manager, web string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +64,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 	documentJob := func(action string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			var input struct {
+				SetupDirection                              string
 				Document                                    json.RawMessage `json:"document"`
 				CompletedMoves                              *int            `json:"completedMoves"`
 				Quality                                     *int            `json:"quality"`
@@ -71,6 +80,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF ||
+				!validSetupDirection(input.SetupDirection) ||
 				(input.Quality != nil && ((action != "simulate" && action != "replay") || *input.Quality < 1 || *input.Quality > 10)) ||
 				(input.CompletedMoves != nil && (action != "simulate" || input.Operation == "" || *input.CompletedMoves < 0)) ||
 				(action == "stock" && (input.StockID == "" || len(input.Document) == 0)) ||
@@ -84,7 +94,7 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 				return
 			}
 			req := jobs.Request{Action: action, Quality: input.Quality, CompletedMoves: input.CompletedMoves, StockID: input.StockID, ConfirmedSetups: input.ConfirmedSetups, Document: input.Document, Operation: input.Operation, AppendID: input.AppendID,
-				Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, StockRoughing: input.StockRoughing, RegionalFinish: input.RegionalFinish, LibraryID: input.LibraryID, Step: input.Step}
+				SetupDirection: input.SetupDirection, Feature: input.Feature, AutoTool: input.AutoTool, Tool: input.Tool, Strategy: input.Strategy, StockRoughing: input.StockRoughing, RegionalFinish: input.RegionalFinish, LibraryID: input.LibraryID, Step: input.Step}
 			job, err := manager.Submit(owner(r), r.PathValue("id"), req, nil)
 			if errors.Is(err, os.ErrNotExist) {
 				http.NotFound(w, r)
@@ -135,18 +145,19 @@ func Handler(manager *jobs.Manager, web string) http.Handler {
 	})
 	api.HandleFunc("POST /api/models/{id}/toolpaths", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Hole      string
-			Tool      string
-			LibraryID string
-			Feed, RPM float64
+			Hole           string
+			SetupDirection string
+			Tool           string
+			LibraryID      string
+			Feed, RPM      float64
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.Hole == "" || input.Tool == "" || input.Feed <= 0 || input.Feed > 100000 || input.RPM <= 0 || input.RPM > 100000 {
+		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || !validSetupDirection(input.SetupDirection) || input.Hole == "" || input.Tool == "" || input.Feed <= 0 || input.Feed > 100000 || input.RPM <= 0 || input.RPM > 100000 {
 			http.Error(w, "invalid machining parameters", 400)
 			return
 		}
-		job, err := manager.Submit(owner(r), r.PathValue("id"), jobs.Request{Action: "generate", Hole: input.Hole, Tool: input.Tool, Feed: input.Feed, RPM: input.RPM, LibraryID: input.LibraryID}, nil)
+		job, err := manager.Submit(owner(r), r.PathValue("id"), jobs.Request{Action: "generate", SetupDirection: input.SetupDirection, Hole: input.Hole, Tool: input.Tool, Feed: input.Feed, RPM: input.RPM, LibraryID: input.LibraryID}, nil)
 		if errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)
 			return

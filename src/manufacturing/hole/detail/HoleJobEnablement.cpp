@@ -7,6 +7,7 @@
 
 #include "manufacturing/hole/detail/HoleJobTypes.h"
 #include "manufacturing/hole/detail/HoleJobFoundation.h"
+#include "manufacturing/job/MachiningJobApplicationService.h"
 #include "manufacturing/hole/detail/HoleJobEnablement.h"
 
 namespace oap::manufacturing::hole_job_detail {
@@ -68,7 +69,7 @@ HoleSetupBindings addAutomaticDefinitions(
         const auto setupKey = std::make_tuple(batch.setupIndex, batch.setupFace);
         auto setupIt = setups.find(setupKey);
         if (setupIt == setups.end()) {
-            const std::string id = ensureSetup(
+            const std::string id = MachiningJobApplicationService::ensureSetup(
                 definition, batch.setupIndex, batch.setupFace,
                 request.setupFrames);
             setupIt = setups.emplace(setupKey, id).first;

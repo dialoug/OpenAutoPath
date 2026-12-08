@@ -139,7 +139,7 @@ std::string operationFingerprint(
           << operation.restMachiningPreviousToolDiameter << '|'
           << (operation.finishPass ? 1 : 0) << '|'
           << parameterFingerprint;
-    if (definition.profileParameters.profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
+    if (operation.parameters.value_or(definition.profileParameters).profile.machiningMode == toolpath::ProfileMachiningMode::StockLayerRoughing) {
         const auto& stock = definition.stock;
         value << '|' << static_cast<int>(stock.sourceKind) << '|' << stock.sourceFingerprint
               << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -206,7 +206,7 @@ SetupDefinition makeSetup(
     return result;
 }
 
-void discardUnreferencedResources(MachiningJobDefinition& definition)
+void discardUnreferencedResources(MachiningJobDefinition& definition, bool preserveSetups)
 {
     std::unordered_set<std::string> setups;
     std::unordered_set<std::string> controllers;
@@ -221,7 +221,7 @@ void discardUnreferencedResources(MachiningJobDefinition& definition)
     for (const auto& fixture : definition.collisionScene.models)
         setups.insert(fixture.setupId);
     std::erase_if(definition.setups, [&](const SetupDefinition& setup) {
-        return !setups.contains(setup.id);
+        return !preserveSetups && !setups.contains(setup.id);
     });
     std::erase_if(
         definition.toolControllers,
@@ -316,12 +316,20 @@ bool ProfileMachiningJobService::capture(
     }
 
     MachiningJobDefinition candidate = job.definition();
-    candidate.profileOperations.clear();
+    const bool scoped = request.replaceSetup != MoldSetupFace::Unresolved;
+    if (scoped) {
+        std::erase_if(candidate.profileOperations, [&](const auto& op) {
+            return job.setupById(op.setupId)->face == request.replaceSetup;
+        });
+    } else candidate.profileOperations.clear();
+    const auto retained = candidate.profileOperations.size();
     candidate.schemaVersion = kMachiningJobSchemaVersion;
-    candidate.profileParameters = *request.parameters;
+    if (!retained) candidate.profileParameters = *request.parameters;
     candidate.modifiedAt = oap::utcTimestamp();
 
     int nextSequence = 0;
+    for (const auto& op : candidate.profileOperations)
+        nextSequence = std::max(nextSequence, op.sequence + 1);
     for (const auto& operation : candidate.holeOperations)
         nextSequence = std::max(nextSequence, operation.sequence + 1);
     for (const auto& operation : candidate.pocketOperations)
@@ -386,6 +394,7 @@ bool ProfileMachiningJobService::capture(
         }
 
         ProfileOperationDefinition definition;
+        if (scoped) definition.parameters = *request.parameters;
         definition.setupId = std::move(setupId);
         definition.toolControllerId = controllerId;
         definition.algorithmId = generated.algorithmId.empty()
@@ -407,14 +416,17 @@ bool ProfileMachiningJobService::capture(
         candidate.profileOperations.push_back(std::move(definition));
     }
 
-    std::stable_sort(candidate.finishingOperations.begin(), candidate.finishingOperations.end(),
-        [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
-    for (auto& operation : candidate.finishingOperations) operation.sequence = nextSequence++;
-    discardUnreferencedResources(candidate);
+    if (!scoped) {
+        std::stable_sort(candidate.finishingOperations.begin(), candidate.finishingOperations.end(),
+            [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
+        for (auto& operation : candidate.finishingOperations) operation.sequence = nextSequence++;
+    }
+    discardUnreferencedResources(candidate, scoped);
     const toolpath::ToolpathValidationReport validation =
         toolpath::ToolpathProgramValidator().validate(
             batch.toProgram(), batch.effectiveParams);
-    for (ProfileOperationDefinition& operation : candidate.profileOperations) {
+    for (std::size_t i = retained; i < candidate.profileOperations.size(); ++i) {
+        auto& operation = candidate.profileOperations[i];
         const auto setup = std::find_if(
             candidate.setups.begin(), candidate.setups.end(),
             [&](const SetupDefinition& item) {
@@ -438,7 +450,8 @@ bool ProfileMachiningJobService::capture(
         return false;
     }
     job.definition() = std::move(candidate);
-    job.setProfileResult(
+    if (retained) job.clearProfileResult();
+    else job.setProfileResult(
         std::move(batch),
         MachiningJobStorage::profileExecutionFingerprint(
             job.definition()));
@@ -475,8 +488,6 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
         [](const auto* left, const auto* right) {
             return left->sequence < right->sequence;
         });
-    const std::string parameterHash = parametersFingerprint(
-        job.definition().profileParameters);
     if (control) control->progress(0, definitions.size());
 
     for (std::size_t index = 0; index < definitions.size(); ++index) {
@@ -494,8 +505,10 @@ toolpath::ProfileToolpathBatch ProfileMachiningJobService::regenerate(
             continue;
         }
 
-        toolpath::ToolpathParams operationParams = paramsForTool(
-            job.definition().profileParameters, controller->tool);
+        const auto& settings = definition.parameters ? *definition.parameters : job.definition().profileParameters;
+        const auto parameterHash = parametersFingerprint(settings);
+        toolpath::ToolpathParams operationParams = paramsForTool(settings, controller->tool);
+        if (definitions.size() == 1) result.effectiveParams = operationParams;
         operationParams.clearing.restMachiningPreviousToolDiameter =
             definition.restMachiningPreviousToolDiameter;
         operationParams.profile.finishPass = definition.finishPass;

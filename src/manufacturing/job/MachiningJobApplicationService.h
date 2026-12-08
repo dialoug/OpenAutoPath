@@ -37,6 +37,10 @@ struct MachiningJobSaveSynchronizationRequest {
 // 投影与保存前同步。全部为静态方法、无内部状态，线程安全由调用方保证。
 class MachiningJobApplicationService {
 public:
+    static std::string ensureSetup(
+        MachiningJobDefinition& definition, int preferredIndex, MoldSetupFace face,
+        const toolpath::MoldSetupWorkFrames* frames);
+
     // 用当前六面工作坐标覆盖定义中的派生 Setup 值。只有当前 frame 已人工
     // 确认时才保存确认；输入指纹不变时保留原确认时间和操作者。
     static SetupSynchronizationReport captureSetups(

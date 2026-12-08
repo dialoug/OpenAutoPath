@@ -42,6 +42,7 @@ type ProfileStockRoughingOptions struct {
 }
 
 type Request struct {
+	SetupDirection string                       `json:"setupDirection,omitempty"`
 	StockRoughing  *ProfileStockRoughingOptions `json:"stockRoughing,omitempty"`
 	RegionalFinish *RegionalFinishOptions       `json:"regionalFinish,omitempty"`
 	FixtureFiles   map[string]string            `json:"fixtureFiles,omitempty"`
@@ -76,16 +77,18 @@ type Request struct {
 }
 
 type Job struct {
-	SourceHash string    `json:"sourceHash,omitempty"`
-	Files      []string  `json:"files,omitempty"`
-	Name       string    `json:"name,omitempty"`
-	Created    time.Time `json:"created,omitempty"`
-	Stage      string    `json:"stage,omitempty"`
-	ID         string    `json:"id"`
-	ModelID    string    `json:"modelId"`
-	Action     string    `json:"action"`
-	State      string    `json:"state"`
-	Error      string    `json:"error,omitempty"`
+	Hole           string    `json:"hole,omitempty"`
+	SetupDirection string    `json:"setupDirection,omitempty"`
+	SourceHash     string    `json:"sourceHash,omitempty"`
+	Files          []string  `json:"files,omitempty"`
+	Name           string    `json:"name,omitempty"`
+	Created        time.Time `json:"created,omitempty"`
+	Stage          string    `json:"stage,omitempty"`
+	ID             string    `json:"id"`
+	ModelID        string    `json:"modelId"`
+	Action         string    `json:"action"`
+	State          string    `json:"state"`
+	Error          string    `json:"error,omitempty"`
 }
 
 type Manager struct {
@@ -311,7 +314,7 @@ func (m *Manager) Submit(owner, modelID string, req Request, upload io.Reader) (
 	if err = os.WriteFile(filepath.Join(dir, "request.json"), data, 0600); err != nil {
 		return Job{}, err
 	}
-	j := Job{ID: id, SourceHash: sourceHash, ModelID: modelID, Action: req.Action, State: "queued", Name: req.SourceName, Created: time.Now().UTC()}
+	j := Job{ID: id, Hole: req.Hole, SetupDirection: req.SetupDirection, SourceHash: sourceHash, ModelID: modelID, Action: req.Action, State: "queued", Name: req.SourceName, Created: time.Now().UTC()}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err = save(dir, j); err != nil {
@@ -558,6 +561,15 @@ func (m *Manager) List(owner string) ([]Job, error) {
 			return nil, err
 		}
 		if j.State == "done" {
+			if j.Action == "generate" && j.Hole == "" && j.SetupDirection == "" {
+				// Older single-hole results kept the feature ID only in their request.
+				if data, err := os.ReadFile(filepath.Join(m.dir(owner, j.ID), "request.json")); err == nil {
+					var source struct{ Hole string }
+					if json.Unmarshal(data, &source) == nil {
+						j.Hole = source.Hole
+					}
+				}
+			}
 			list = append(list, j)
 		}
 	}

@@ -103,6 +103,10 @@ oap::JsonObject generate(const RecognizedHoleGeometry& hole, const oap::JsonObje
     const auto frame = MoldCoordinateFrame::fromBounds(bounds);
     context.moldFrame = &frame;
     const auto input = tooling::HoleMachiningInputMapper().resolve(hole, bounds, frame);
+    const auto frames = toolpath::MoldSetupWorkFrames::fromMold(bounds, frame);
+    const auto selected = worker::requestedSetup(request, frames);
+    if (selected != MoldSetupFace::Unresolved && selected != input.setupFace)
+        throw std::runtime_error("孔入口与所选装夹方向不符");
     toolpath::ToolpathParams params;
     const auto toolId = request.value("tool").toString();
     const auto* bit = library.toolById(toolId);
@@ -128,7 +132,9 @@ oap::JsonObject generate(const RecognizedHoleGeometry& hole, const oap::JsonObje
         throw std::runtime_error("Hole generation failed: " + batch.validation.summary() +
             (batch.diagnostics.empty() ? "" : " " + batch.diagnostics.back().message));
     std::string error;
-    const auto frames = toolpath::MoldSetupWorkFrames::fromMold(bounds, frame);
+    if (selected != MoldSetupFace::Unresolved && std::any_of(program.operations.begin(), program.operations.end(),
+            [&](const auto& op) { return op.setupFace != selected; }))
+        throw std::runtime_error("孔刀路与所选装夹方向不符");
     const auto* setup = frames.forFace(program.operations.front().setupFace);
     if (!setup || !setup->valid)
         throw std::runtime_error("No valid work frame for this hole");
@@ -245,16 +251,34 @@ void run(const std::string& fileName, const std::filesystem::path& executable)
         const auto frames = toolpath::MoldSetupWorkFrames::fromMold(bounds, frame);
         context.moldFrame = &frame;
         auto project = worker::processProject(request, index, model, library, frames, context, executable);
+        if (request.contains("setupDirection")) project.insert("setupDirection", request["setupDirection"]);
         project.insert("version", 1);
         writeJson("result.json", oap::JsonDocument(project));
         return;
     }
     worker::reportStage("recognizing_holes");
     const auto geometries = FeatureRecognizer().recognizeHoleGeometries(model, index).geometries;
+    Bbox bounds;
+    for (const auto& unit : model.units) bounds.merge(unit.bbox);
+    const auto frame = MoldCoordinateFrame::fromBounds(bounds);
+    const auto frames = toolpath::MoldSetupWorkFrames::fromMold(bounds, frame);
     oap::JsonObject result;
+    const auto requestedDirection = request["setupDirection"].toString();
+    if (action == "features") worker::requestedSetup(request, frames);
     if (action == "analyze" || action == "features") {
         const auto trace = worker::traceRegions(model, index, geometries);
-        result.insert("features", worker::planningFeatures(trace));
+        oap::JsonArray regions;
+        for (const auto& item : worker::planningFeatures(trace, index, frames))
+            if (requestedDirection.empty() || item.toObject()["setupDirection"] == requestedDirection)
+                regions.append(item);
+        result.insert("features", regions);
+        oap::JsonObject floorDirections;
+        index.forEachFace([&](const std::string& id, const TopoDS_Face& face) {
+            const auto side = worker::faceDirection(face);
+            if (!side.empty() && (requestedDirection.empty() || requestedDirection == side))
+                floorDirections.insert(id, side);
+        });
+        result.insert("floorDirections", floorDirections);
         oap::JsonArray throughFaces, axes;
         for (const auto &id : std::set<std::string>(trace.throughStructureFaceIds.begin(),
                                                     trace.throughStructureFaceIds.end()))
@@ -265,13 +289,9 @@ void run(const std::string& fileName, const std::filesystem::path& executable)
                                     {"slots", axis.blindSlotPathCount},
                                     {"pockets", axis.blindPocketPathCount},
                                     {"faces", static_cast<std::int64_t>(axis.traceFaceIds.size())}});
-        result.insert("recognition", oap::JsonObject{{"throughFaces", throughFaces}, {"axes", axes}});
+        if (requestedDirection.empty())
+            result.insert("recognition", oap::JsonObject{{"throughFaces", throughFaces}, {"axes", axes}});
         if (!trace.ok()) result.insert("featureError", trace.error);
-        if (action == "features") {
-            result.insert("version", 1);
-            writeJson("result.json", oap::JsonDocument(result));
-            return;
-        }
     }
     oap::JsonArray holes;
     const RecognizedHoleGeometry* selected = nullptr;
@@ -279,10 +299,13 @@ void run(const std::string& fileName, const std::filesystem::path& executable)
         if (hole.stageWallFaceIds.empty())
             continue;
         const auto id = std::string(hole.stageWallFaceIds.front());
+        const auto side = worker::setupDirection(frames, tooling::HoleMachiningInputMapper().resolve(hole, bounds, frame).setupFace);
+        if (action == "features" && !requestedDirection.empty() && side != requestedDirection) continue;
         oap::JsonArray faces;
         for (const auto& face : hole.sourceFaceIds)
             faces.append(face);
         holes.append(oap::JsonObject{{"id", id},
+                                 {"setupDirection", side},
                                  {"diameter", 2 * hole.radius},
                                  {"depth", hole.depth()},
                                  {"faces", faces},
@@ -292,7 +315,9 @@ void run(const std::string& fileName, const std::filesystem::path& executable)
         if (id == request.value("hole").toString())
             selected = &hole;
     }
-    if (action == "analyze") {
+    if (action == "features") {
+        result.insert("holes", holes);
+    } else if (action == "analyze") {
         worker::reportStage("meshing");
         writeMesh(index, part);
         result.insert("holes", holes);

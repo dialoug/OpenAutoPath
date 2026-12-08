@@ -18,6 +18,7 @@ import type { Face } from "./Viewport";
 import { NcReview, type NcProgram } from "./NcReview";
 import { LibraryEditor } from "./LibraryEditor";
 import { ProjectEditor } from "./ProjectEditor";
+import { SetupSelector } from "./SetupSelector";
 import { PlanningForm, type CamFeature, type Cutter } from "./PlanningForm";
 
 type Props = {
@@ -25,6 +26,10 @@ type Props = {
   qualityPicker: ReactNode;
   mode: "project" | "library";
   model: string;
+  setupDirection: string;
+  setupFace?: number;
+  holes: { id: string }[];
+  changeSetup: (direction: string) => void;
   library: string;
   features: CamFeature[];
   faces: Face[];
@@ -38,6 +43,10 @@ export function WorkspacePanel({
   qualityPicker,
   mode,
   model,
+  setupDirection,
+  setupFace,
+  holes,
+  changeSetup,
   library,
   features,
   faces,
@@ -69,7 +78,9 @@ export function WorkspacePanel({
   type RegionResult = { region: string; tool?: string; status?: string; coverage?: string };
   const [regionResults, setRegionResults] = useState<RegionResult[]>([]);
   const [fixtureChecks, setFixtureChecks] = useState<FixtureCheck[] | null>(null);
-  const [nc, setNC] = useState<{ job: string; programs: NcProgram[] } | null>(
+  const [wholeProject, setWholeProject] = useState(false);
+  const outputDirection = wholeProject ? undefined : setupDirection;
+  const [nc, setNC] = useState<{ job: string; setupDirection?: string; programs: NcProgram[] } | null>(
     null,
   );
   const [version, setVersion] = useState("");
@@ -88,6 +99,7 @@ export function WorkspacePanel({
   const generated = items.filter(
     (j) =>
       j.action === "generate" &&
+      (j.setupDirection ? j.setupDirection === setupDirection : holes.some(h => h.id === j.hole)) &&
       j.modelId === model &&
       j.files?.includes("project.oapjob"),
   );
@@ -103,20 +115,23 @@ export function WorkspacePanel({
     });
     const details =
       !isLib &&
-      (await json<{ holeCoverage?: Coverage; programCount?: number; profilesWithoutDepth?: string[]; finishingRegions?: RegionResult[] }>(
+      (await json<{ setupDirection?: string; holeCoverage?: Coverage; programCount?: number; profilesWithoutDepth?: string[]; finishingRegions?: RegionResult[] }>(
         artifact(id, "result.json"),
         {
           signal: life.current.signal,
         },
       ));
-    setCoverage((details && details.holeCoverage) || null);
-    setRegionResults((details && details.finishingRegions) || []);
-    setProfilesWithoutDepth((details && details.profilesWithoutDepth) || []);
+    const scoped = details && details.setupDirection === setupDirection ? details : undefined;
+    setCoverage(scoped?.holeCoverage ?? null);
+    setRegionResults(scoped?.finishingRegions ?? []);
+    setProfilesWithoutDepth(scoped?.profilesWithoutDepth ?? []);
     setFixtureChecks(null);
+    if (details && details.programCount) setWholeProject(!details.setupDirection);
     setNC(
       details && details.programCount
         ? {
             job: id,
+            setupDirection: details.setupDirection,
             programs: await json<NcProgram[]>(artifact(id, "programs.json"), {
               signal: life.current.signal,
             }),
@@ -183,7 +198,7 @@ export function WorkspacePanel({
     }
     const job = await submit(
       url,
-      { document: value, appendId },
+      { document: value, appendId, setupDirection: isLib ? undefined : setupDirection },
       life.current.signal,
       setPending,
     );
@@ -195,7 +210,7 @@ export function WorkspacePanel({
     void work(async () => {
       const j = await submit(
         url + (replay ? "/replay" : "/simulate"),
-        { document: doc, operation, quality },
+        { document: doc, operation, quality, setupDirection: operation ? setupDirection : outputDirection },
         life.current.signal,
         setPending,
       );
@@ -235,7 +250,7 @@ export function WorkspacePanel({
       <div className="docTitle">
         <h2>
           {isLib ? <Wrench /> : <FolderKanban />}
-          {isLib ? "刀库管理" : "加工项目"}
+          {isLib ? "刀库管理" : "加工项目 · " + setupDirection + " 装夹"}
         </h2>
         <button
           className="secondary"
@@ -272,6 +287,13 @@ export function WorkspacePanel({
       </div>
       <div className="dialogScroll">
         <fieldset disabled={busy}>
+          {!isLib && visible !== "files" && (
+            <SetupSelector value={setupDirection} disabled={busy || setupFace === undefined} onChange={direction => {
+              changeSetup(direction);
+              setWholeProject(false);
+              setCoverage(null); setRegionResults([]); setProfilesWithoutDepth([]); setFixtureChecks(null);
+            }} />
+          )}
           <div hidden={visible !== "files"}>
             <h3>{isLib ? "刀库文件" : "项目文件"}</h3>
             <label>
@@ -334,7 +356,7 @@ export function WorkspacePanel({
             <section role="status">
               <h3>孔覆盖审计</h3>
               <p>
-                识别 {coverage.input} 个孔段，六面装夹范围内已覆盖{" "}
+                本次规划识别 {coverage.input} 个孔段，已覆盖{" "}
                 {coverage.covered} / {coverage.eligible}。
               </p>
               {coverage.issues.map((message, i) => (
@@ -364,6 +386,10 @@ export function WorkspacePanel({
               ) : (
                 <div hidden={visible !== "operations" && visible !== "setup"}>
                   <ProjectEditor
+                    key={version + setupDirection}
+                    setupFace={setupFace}
+                    setupDirection={setupDirection}
+                    createSetup={() => void work(() => save(doc))}
                     view={visible === "setup" ? "setup" : "operations"}
                     value={doc as Project}
                     faces={faces}
@@ -405,7 +431,6 @@ export function WorkspacePanel({
                         await reload();
                       })
                     }
-                    key={version}
                     generated={generated}
                     append={(id) => void work(() => save(doc, id))}
                     rebuild={(operation, tool) =>
@@ -414,6 +439,7 @@ export function WorkspacePanel({
                           url + "/rebuild",
                           {
                             document: doc,
+                            setupDirection,
                             operation,
                             tool,
                             libraryId: tool ? library : undefined,
@@ -430,12 +456,13 @@ export function WorkspacePanel({
                 </div>
               )}
               <div className="docActions">
-                {"job" in doc && visible === "setup" && !!doc.job.collision_scene?.models.length && (
+                {"job" in doc && visible === "setup" && doc.job.collision_scene?.models.some(f =>
+                  doc.job.setups.find(s => s.id === f.setup_id)?.face === setupFace) && (
                   <section>
                     <button onClick={() => void work(async () => {
                       setFixtureChecks(null);
                       const signal = life.current.signal;
-                      const job = await submit(url + "/fixtures/check", { document: doc }, signal, setPending);
+                      const job = await submit(url + "/fixtures/check", { document: doc, setupDirection }, signal, setPending);
                       const report = await json<{ fixtureChecks: FixtureCheck[] }>(artifact(job.id, "result.json"), { signal });
                       setFixtureChecks(report.fixtureChecks);
                     })}>检查夹具碰撞</button>
@@ -457,7 +484,7 @@ export function WorkspacePanel({
                 )}
                 {!isLib && visible === "operations" && (
                   <PlanningForm
-                    key={library}
+                    key={library + setupDirection}
                     features={features}
                     faces={faces}
                     cutters={cutters}
@@ -465,7 +492,7 @@ export function WorkspacePanel({
                       void work(async () => {
                         const j = await submit(
                           url + "/plan",
-                          { document: doc, libraryId: library, ...options },
+                          { document: doc, setupDirection, libraryId: library, ...options },
                           life.current.signal,
                           setPending,
                         );
@@ -477,8 +504,14 @@ export function WorkspacePanel({
                 )}
                 {"job" in doc && visible === "output" && (
                   <div className="outputActions">
-                    <h3>项目仿真</h3>
-                    <p>按当前顺序计算已启用工序的余料。</p>
+                    <label>仿真、回放与 NC 范围
+                      <select value={wholeProject ? "project" : "setup"} onChange={e => setWholeProject(e.target.value === "project")}>
+                        <option value="setup">当前 {setupDirection} 装夹</option>
+                        <option value="project">整个项目</option>
+                      </select>
+                    </label>
+                    <h3>余料仿真</h3>
+                    <p>从项目毛坯开始，按顺序计算所选范围内已启用的工序。</p>
                     <button onClick={() => simulate()}>仿真已启用工序</button>
                     <button onClick={() => simulate(undefined, true)}>
                       回放已启用工序
@@ -510,7 +543,7 @@ export function WorkspacePanel({
                           setNC(null);
                           const j = await submit(
                             url + "/export",
-                            { document: doc },
+                            { document: doc, setupDirection: outputDirection },
                             life.current.signal,
                             setPending,
                           );
@@ -519,7 +552,7 @@ export function WorkspacePanel({
                         })
                       }
                     >
-                      生成项目参考 NC 并审查
+                      生成{wholeProject ? "项目" : " " + setupDirection + " 装夹"}参考 NC 并审查
                     </button>
                   </div>
                 )}
@@ -527,7 +560,7 @@ export function WorkspacePanel({
             </>
           )}
         </fieldset>
-        {nc && visible === "output" && <NcReview key={nc.job} {...nc} />}
+        {nc && nc.setupDirection === outputDirection && visible === "output" && <NcReview key={nc.job} {...nc} />}
       </div>
       <div className="dialogBottom">
         <small>
